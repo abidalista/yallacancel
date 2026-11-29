@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { describe, it } from "node:test";
-import { formatCoverageDate, formatPriceOnce, PRICE_LABEL, statementSpanDays } from "./format";
+import {
+  formatCoverageDate,
+  formatPriceOnce,
+  PRICE_CURRENCY,
+  PRICE_LABEL,
+  PRICE_SAR,
+  statementSpanDays,
+} from "./format";
 import { PRIVACY_ONE_LINER, translations } from "./i18n";
 
 const ROOT = process.cwd();
@@ -103,6 +110,8 @@ describe("IH feedback coverage", () => {
 
 describe("ABI-153 product price", () => {
   it("formatPriceOnce is always 49 SAR", () => {
+    assert.equal(PRICE_SAR, 49);
+    assert.equal(PRICE_CURRENCY, "SAR");
     assert.equal(PRICE_LABEL, "49 SAR");
     assert.equal(formatPriceOnce(), "49 SAR");
     assert.equal(formatPriceOnce(true), "49 SAR");
