@@ -2,8 +2,8 @@ export type Locale = "ar" | "en";
 
 /** One honest privacy line. Same sentence on hero, upload, FAQ, comparison, i18n. */
 export const PRIVACY_ONE_LINER = {
-  ar: "نحلل ملفاتك ثم نحذفها. المسار المدفوع يستخدم الذكاء الاصطناعي. ما نخزن شيء بعد التقرير.",
-  en: "Files are analyzed then discarded. The paid path uses AI. Nothing is stored after the report.",
+  ar: "معاينة CSV تبقى في المتصفح. ملف PDF أو الفحص المدفوع يروح للسيرفر للذكاء الاصطناعي ثم ينحذف. ما نخزن شيء بعد التقرير.",
+  en: "A CSV preview stays in the browser. A PDF or the paid scan is sent to our server for AI, then deleted. Nothing is stored after the report.",
 } as const;
 
 export const translations = {

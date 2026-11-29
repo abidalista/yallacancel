@@ -26,7 +26,7 @@ import type { SpendingBreakdown as SpendingData } from "@/lib/services";
 import { AuditReport as Report, Subscription, Transaction, BankId } from "@/lib/types";
 import { getCancelInfo } from "@/lib/cancel-db";
 import BrandLogo from "@/components/BrandLogo";
-import { formatInt, formatHeadlineYearly, formatNativeYearly, formatPriceOnce, fileCountLabel, subscriptionCountLabel, truncateFilename, PRICE_LABEL } from "@/lib/format";
+import { formatInt, formatHeadlineYearly, formatNativeYearly, formatPriceOnce, fileCountLabel, subscriptionCountLabel, truncateFilename, formatCoverageDate, statementSpanDays, PRICE_LABEL } from "@/lib/format";
 import { PRIVACY_ONE_LINER } from "@/lib/i18n";
 import Ltr from "@/components/Ltr";
 import HomeJsonLd from "@/components/HomeJsonLd";
@@ -113,8 +113,8 @@ const STEPS = [
     icon: Upload,
     titleAr: "ارفع كشف حسابك",
     titleEn: "Upload your statement",
-    descAr: "نزّل كشف حسابك من تطبيق بنكك (CSV أو PDF). أو جرّب بمثال جاهز بدون ملف.",
-    descEn: "Download your statement from your banking app (CSV or PDF). Or try the demo · no file needed.",
+    descAr: "نزّل آخر 12 شهر من تطبيق بنكك (CSV أو PDF). أو جرّب بمثال جاهز بدون ملف.",
+    descEn: "Download up to 12 months from your banking app (CSV or PDF). Or try the demo · no file needed.",
   },
   {
     num: "2",
@@ -166,9 +166,9 @@ const FAQ_ITEMS = [
   },
   {
     qAr: "كيف أنزّل كشف حسابي؟",
-    aAr: "افتح تطبيق بنكك ثم الحسابات ثم كشف الحساب. اختر آخر 3 إلى 6 أشهر. نزّله كـ CSV أو PDF.",
+    aAr: "افتح تطبيق بنكك ثم الحسابات ثم كشف الحساب. اختر آخر 12 شهر. نزّله كـ CSV أو PDF. نافذة أقصر ممكن تخفي التجديد السنوي.",
     qEn: "How do I download my statement?",
-    aEn: "Open your bank app, then Accounts, then Statement. Pick the last 3 to 6 months. Download CSV or PDF.",
+    aEn: "Open your bank app, then Accounts, then Statement. Pick the last 12 months. Download CSV or PDF. A shorter window can hide a yearly renewal.",
   },
   {
     qAr: "هل الأداة مجانية؟",
@@ -214,6 +214,7 @@ export default function HomePage() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [baseReport, setBaseReport] = useState<Report | null>(null);
   const [analyzingPdf, setAnalyzingPdf] = useState(false);
+  const [reviewMarks, setReviewMarks] = useState<Record<string, "keep" | "dismiss">>({});
   const heroRef = useRef<HTMLElement>(null);
 
 
@@ -391,6 +392,7 @@ export default function HomePage() {
     setTotalScanFiles(files.length);
     setReportTier("teaser");
     setIsUnlocked(false);
+    setReviewMarks({});
     setUnsureSubs([]);
     setAnalyzingPdf(files.some((f) => /\.pdf$/i.test(f.name)));
     setAnalyzeStatus(ar ? "جاري رفع الملفات..." : "Uploading files...");
@@ -719,6 +721,7 @@ export default function HomePage() {
     setClearCount(0);
     setReportTier("teaser");
     setIsUnlocked(false);
+    setReviewMarks({});
     setAnalyzingPdf(false);
     clearScanSession();
     clearPaymentState();
@@ -736,7 +739,7 @@ export default function HomePage() {
       <Header
         locale={locale}
         onLocaleChange={setLocale}
-        onLogoClick={() => { setStep("landing"); setReport(null); scrollToTop(); }}
+        onLogoClick={() => { setStep("landing"); setReport(null); setReviewMarks({}); scrollToTop(); }}
       />
 
       <AddToHomeScreen locale={locale} />
@@ -902,10 +905,39 @@ export default function HomePage() {
         const subs = report.subscriptions;
         const FREE_VISIBLE = 3;
         const showFull = isUnlocked || reportTier === "full";
-        const visible = showFull ? subs : subs.slice(0, FREE_VISIBLE);
+        const active = subs.filter((s) => reviewMarks[s.id] !== "dismiss");
+        const dismissedCount = subs.length - active.length;
+        const activeYearly = active.reduce((sum, sub) => sum + sub.monthlySar * 12, 0);
+        const visible = (showFull ? subs : subs.slice(0, FREE_VISIBLE)).filter(
+          (s) => reviewMarks[s.id] !== "dismiss"
+        );
         const hidden = showFull ? [] : subs.slice(FREE_VISIBLE);
         const hiddenYearlySar = hidden.reduce((sum, sub) => sum + sub.monthlySar * 12, 0);
         const needsPaywall = !showFull && hidden.length > 0;
+        const spanDays = statementSpanDays(report.dateRange.from, report.dateRange.to);
+        const shortWindow = spanDays != null && spanDays < 300;
+        const coveredFrom = formatCoverageDate(report.dateRange.from);
+        const coveredTo = formatCoverageDate(report.dateRange.to);
+        const hasWindow = Boolean(report.dateRange.from && report.dateRange.to);
+
+        function markReview(id: string, mark: "keep" | "dismiss") {
+          setReviewMarks((prev) => {
+            const next = { ...prev };
+            if (mark === "keep" && prev[id] === "keep") delete next[id];
+            else next[id] = mark;
+            return next;
+          });
+        }
+
+        function restoreDismissed() {
+          setReviewMarks((prev) => {
+            const next = { ...prev };
+            for (const id of Object.keys(next)) {
+              if (next[id] === "dismiss") delete next[id];
+            }
+            return next;
+          });
+        }
 
         function SubRow({
           sub,
@@ -923,44 +955,74 @@ export default function HomePage() {
             sub.currency,
             ar
           );
+          const essential = reviewMarks[sub.id] === "keep";
 
           return (
-            <div
-              className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto_minmax(4.5rem,auto)] items-center gap-x-3 px-4 sm:px-5 py-[15px] border-b border-slate-100 last:border-b-0"
-            >
-              <Ltr className="text-[13px] text-slate-400 tabular-nums">{index}.</Ltr>
-              {locked ? (
-                <span
-                  className="block h-[15px] w-[72%] max-w-[11rem] rounded-[4px] bg-slate-300/90 select-none"
-                  aria-label={ar ? "مخفي" : "Hidden"}
-                />
-              ) : (
-                <span className="font-semibold text-[15px] text-slate-900 truncate" dir="auto">
-                  {sub.name}
-                </span>
-              )}
-              <Ltr className="font-semibold text-[15px] text-slate-900 tabular-nums whitespace-nowrap">
-                {yearlyLabel}
-              </Ltr>
-              {locked ? (
-                <Lock size={15} strokeWidth={1.75} className="text-slate-300 justify-self-end" />
-              ) : cancelUrl ? (
-                <a
-                  href={cancelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[#00A651] font-semibold text-sm no-underline hover:underline whitespace-nowrap justify-self-end"
-                >
-                  {ar ? "الغي" : "Cancel"}{" "}
-                  <span aria-hidden>{ar ? "←" : "→"}</span>
-                </a>
-              ) : (
-                <span
-                  className="text-slate-400 font-medium text-[11px] sm:text-xs whitespace-nowrap justify-self-end text-end leading-tight"
-                  title={ar ? "ما عندنا رابط إلغاء لهذي الخدمة" : "No cancel link for this service"}
-                >
-                  {ar ? "ما فيه رابط" : "No cancel link"}
-                </span>
+            <div className="border-b border-slate-100 last:border-b-0">
+              <div className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto_minmax(4.5rem,auto)] items-center gap-x-3 px-4 sm:px-5 pt-[15px] pb-2">
+                <Ltr className="text-[13px] text-slate-400 tabular-nums">{index}.</Ltr>
+                {locked ? (
+                  <span
+                    className="block h-[15px] w-[72%] max-w-[11rem] rounded-[4px] bg-slate-300/90 select-none"
+                    aria-label={ar ? "مخفي" : "Hidden"}
+                  />
+                ) : (
+                  <span className="min-w-0 flex items-center gap-2">
+                    <span className="font-semibold text-[15px] text-slate-900 truncate" dir="auto">
+                      {sub.name}
+                    </span>
+                    {essential && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 flex-shrink-0">
+                        {ar ? "أساسي" : "Essential"}
+                      </span>
+                    )}
+                  </span>
+                )}
+                <Ltr className="font-semibold text-[15px] text-slate-900 tabular-nums whitespace-nowrap">
+                  {yearlyLabel}
+                </Ltr>
+                {locked ? (
+                  <Lock size={15} strokeWidth={1.75} className="text-slate-300 justify-self-end" />
+                ) : cancelUrl ? (
+                  <a
+                    href={cancelUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#00A651] font-semibold text-sm no-underline hover:underline whitespace-nowrap justify-self-end"
+                  >
+                    {ar ? "الغي" : "Cancel"}{" "}
+                    <span aria-hidden>{ar ? "←" : "→"}</span>
+                  </a>
+                ) : (
+                  <span
+                    className="text-slate-400 font-medium text-[11px] sm:text-xs whitespace-nowrap justify-self-end text-end leading-tight"
+                    title={ar ? "ما عندنا رابط إلغاء لهذي الخدمة" : "No cancel link for this service"}
+                  >
+                    {ar ? "ما فيه رابط" : "No cancel link"}
+                  </span>
+                )}
+              </div>
+              {!locked && (
+                <div className="flex flex-wrap gap-2 px-4 sm:px-5 pb-3 ps-12">
+                  <button
+                    type="button"
+                    onClick={() => markReview(sub.id, "keep")}
+                    className={`text-xs font-bold px-3 py-1.5 rounded-full border ${
+                      essential
+                        ? "bg-emerald-500 text-white border-emerald-500"
+                        : "bg-white text-slate-500 border-slate-200"
+                    }`}
+                  >
+                    {ar ? "أساسي" : "Essential"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => markReview(sub.id, "dismiss")}
+                    className="text-xs font-bold px-3 py-1.5 rounded-full border bg-white text-slate-500 border-slate-200"
+                  >
+                    {ar ? "مو اشتراك" : "Not a subscription"}
+                  </button>
+                </div>
               )}
             </div>
           );
@@ -999,25 +1061,51 @@ export default function HomePage() {
                 transition={{ duration: 0.35 }}
               >
                 <h1 className="text-[2rem] sm:text-[2.75rem] font-extrabold tracking-tight text-slate-900 leading-[1.15] mb-1.5">
-                  {subs.length === 0 ? (
-                    ar ? "ما لقينا اشتراكات واضحة" : "No clear subscriptions found"
+                  {active.length === 0 ? (
+                    ar ? "ما لقينا دفعات للمراجعة" : "No charges left to review"
                   ) : ar ? (
-                    <>تصرف <Ltr>{formatHeadlineYearly(report.totalYearly, true)}</Ltr></>
+                    <>تصرف <Ltr>{formatHeadlineYearly(activeYearly, true)}</Ltr></>
                   ) : (
-                    <>You&apos;re spending <Ltr>{formatHeadlineYearly(report.totalYearly, false)}</Ltr></>
+                    <>You&apos;re spending <Ltr>{formatHeadlineYearly(activeYearly, false)}</Ltr></>
                   )}
                 </h1>
-                {subs.length > 0 && (
+                {active.length > 0 && (
                   <p className="text-[15px] text-slate-500 mb-0">
-                    {subs.length === 1
-                      ? ar
-                        ? `اشتراك واحد واضح: ${subs[0].name}`
-                        : `one clear recurring subscription: ${subs[0].name}`
-                      : ar
-                        ? `عبر ${subscriptionCountLabel(subs.length, true)}`
-                        : `across ${subscriptionCountLabel(subs.length, false)}`}
+                    {ar ? (
+                      <>
+                        <Ltr>{formatInt(active.length)}</Ltr> دفعات متكررة للمراجعة. الإيجار والأساسيات ممكن تكون هنا.
+                      </>
+                    ) : (
+                      <>
+                        <Ltr>{formatInt(active.length)}</Ltr> recurring charges to review. Rent and essentials can show up here.
+                      </>
+                    )}
                   </p>
                 )}
+                <p className="text-[13px] text-slate-500 mt-3 leading-relaxed">
+                  {hasWindow ? (
+                    ar ? (
+                      <>
+                        التغطية من <Ltr>{coveredFrom}</Ltr> إلى <Ltr>{coveredTo}</Ltr>. التجديد السنوي أو الربع سنوي يبان فقط إذا وقع داخل هالنافذة.
+                        {shortWindow ? (
+                          <>
+                            {" "}
+                            هالنافذة أقصر من <Ltr>12</Ltr> شهر.
+                          </>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        Covered <Ltr>{coveredFrom}</Ltr> to <Ltr>{coveredTo}</Ltr>. A yearly or quarterly renewal shows up only if it landed in this window.
+                        {shortWindow ? " This window is shorter than 12 months." : ""}
+                      </>
+                    )
+                  ) : ar ? (
+                    "الفحص يغطي العمليات اللي داخل الملفات فقط. التجديد السنوي أو الربع سنوي ما يبان إلا إذا وقع في هالنافذة."
+                  ) : (
+                    "This scan only covers charges inside the files you uploaded. A yearly or quarterly renewal shows up only if it landed in that window."
+                  )}
+                </p>
                 <div className="mt-5 border-t border-dashed border-[#00A651]/55" />
 
                 {failedScanFiles.length > 0 && (
@@ -1069,15 +1157,15 @@ export default function HomePage() {
                 </div>
               )}
 
-              {subs.length > 0 && (
+              {(visible.length > 0 || hidden.length > 0) && (
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.35, delay: 0.05 }}
                   className="mt-6 border border-slate-200 rounded-xl overflow-hidden bg-white"
                 >
-                  {visible.map((sub, i) => (
-                    <SubRow key={sub.id} sub={sub} index={i + 1} />
+                  {visible.map((sub) => (
+                    <SubRow key={sub.id} sub={sub} index={subs.findIndex((s) => s.id === sub.id) + 1} />
                   ))}
                   {hidden.map((sub, i) => (
                     <SubRow key={sub.id} sub={sub} index={FREE_VISIBLE + i + 1} locked />
@@ -1093,6 +1181,30 @@ export default function HomePage() {
                 </motion.div>
               )}
 
+              {dismissedCount > 0 && (
+                <p className="text-center mt-4">
+                  <button type="button" onClick={restoreDismissed} className="text-sm font-bold text-[#00A651]">
+                    {ar ? (
+                      <>
+                        رجّع <Ltr>{formatInt(dismissedCount)}</Ltr> مو اشتراك
+                      </>
+                    ) : (
+                      <>
+                        Restore <Ltr>{formatInt(dismissedCount)}</Ltr> removed
+                      </>
+                    )}
+                  </button>
+                </p>
+              )}
+
+              {visible.some((sub) => getCancelInfo(sub.name)?.cancelUrl) && (
+                <p className="text-[13px] text-slate-500 text-center mt-4 leading-relaxed">
+                  {ar
+                    ? "روابط الإلغاء تتغير. إذا الرابط ميت، ابحث عن اسم الخدمة."
+                    : "Cancel links change. If a link is dead, search the service name."}
+                </p>
+              )}
+
               {needsPaywall && (
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
@@ -1102,8 +1214,8 @@ export default function HomePage() {
                 >
                   <p className="text-[15px] text-slate-900 mb-5">
                     {ar
-                      ? `القائمة كاملة وروابط الإلغاء للخدمات المعروفة (${subscriptionCountLabel(subs.length, true)}).`
-                      : `Full list plus cancel links for services we recognize (${subscriptionCountLabel(subs.length, false)}).`}
+                      ? `القائمة كاملة وروابط الإلغاء للخدمات المعروفة (${subscriptionCountLabel(active.length, true)}).`
+                      : `Full list plus cancel links for services we recognize (${subscriptionCountLabel(active.length, false)}).`}
                   </p>
                   <button
                     type="button"
@@ -1171,8 +1283,8 @@ export default function HomePage() {
                 </h1>
                 <p className="text-sm sm:text-[15px] max-w-[520px] mx-auto mb-3 leading-relaxed" style={{ color: "#4A6862" }}>
                   {ar
-                    ? "ارفع كشف حسابك البنكي وفي ثواني نجيب لك كل اشتراكاتك الشهرية مع رابط الغاء مباشر لكل خدمة."
-                    : "Upload your bank statement and in seconds we'll list every subscription you're paying for with a direct cancel link for each one."}
+                    ? "ارفع كشف حسابك. نطلع الدفعات المتكررة داخله، تكلفة كل وحدة بالسنة، ورابط إلغاء إذا عندنا."
+                    : "Upload your bank statement. We list the recurring charges in it, what each costs per year, and a cancel link when we have one."}
                 </p>
                 <p className="text-xs sm:text-[13px] max-w-[520px] mx-auto mb-5 leading-relaxed" style={{ color: "#8AADA8" }}>
                   {ar ? PRIVACY_ONE_LINER.ar : PRIVACY_ONE_LINER.en}

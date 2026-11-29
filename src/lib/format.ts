@@ -131,6 +131,44 @@ export function fileCountLabel(count: number, ar: boolean): string {
   return count === 1 ? "1 file" : `${count} files`;
 }
 
+/** Inclusive day span of a statement window. Null when a date will not parse. */
+export function statementSpanDays(from: string, to: string): number | null {
+  const start = parseStatementDate(from);
+  const end = parseStatementDate(to);
+  if (!start || !end) return null;
+  return Math.round(Math.abs(end.getTime() - start.getTime()) / 86400000);
+}
+
+/** Western date for coverage copy: `1 Nov 2025`. Avoids ar-SA digits and hyphens. */
+export function formatCoverageDate(raw: string): string {
+  const d = parseStatementDate(raw);
+  if (!d) return raw;
+  return d.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function parseStatementDate(raw: string): Date | null {
+  const value = raw.trim();
+  if (!value) return null;
+  const slash = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slash) {
+    const day = slash[1].padStart(2, "0");
+    const month = slash[2].padStart(2, "0");
+    const d = new Date(`${slash[3]}-${month}-${day}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const d = new Date(`${iso[1]}-${iso[2]}-${iso[3]}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
 export function subscriptionCountLabel(count: number, ar: boolean): string {
   if (ar) {
     if (count === 1) return "اشتراك واحد";
