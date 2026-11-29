@@ -5,7 +5,10 @@ import { afterEach, describe, it } from "node:test";
 import {
   FALLBACK_WHOP_PLAN_ID,
   getWhopCheckoutEnvironment,
+  getWhopCheckoutReturnUrl,
+  getWhopHostedCheckoutUrl,
   getWhopPlanId,
+  readWhopCheckoutReturn,
 } from "./whop-checkout";
 
 const originalNodeEnv = process.env.NODE_ENV;
@@ -48,14 +51,58 @@ describe("getWhopPlanId", () => {
   });
 });
 
+describe("getWhopHostedCheckoutUrl", () => {
+  it("points live builds at whop.com/checkout/{plan}", () => {
+    process.env.NODE_ENV = "production";
+    assert.equal(
+      getWhopHostedCheckoutUrl("plan_3E0V8cxU8VYXI"),
+      "https://whop.com/checkout/plan_3E0V8cxU8VYXI",
+    );
+  });
+});
+
+describe("getWhopCheckoutReturnUrl", () => {
+  it("keeps whop_return on the current path", () => {
+    assert.equal(
+      getWhopCheckoutReturnUrl("https://yallacancel.com", "/"),
+      "https://yallacancel.com/?whop_return=1",
+    );
+  });
+});
+
+describe("readWhopCheckoutReturn", () => {
+  it("accepts Elements payment + succeeded", () => {
+    const got = readWhopCheckoutReturn("?payment=pay_abc&status=succeeded&whop_return=1");
+    assert.equal(got.ok, true);
+    assert.equal(got.paymentId, "pay_abc");
+  });
+
+  it("accepts older payment_id + success", () => {
+    const got = readWhopCheckoutReturn("payment_id=pay_old&status=success");
+    assert.equal(got.ok, true);
+    assert.equal(got.paymentId, "pay_old");
+  });
+
+  it("rejects a missing or fake receipt", () => {
+    assert.equal(readWhopCheckoutReturn("?status=succeeded").ok, false);
+    assert.equal(readWhopCheckoutReturn("?payment=whop_paid&status=succeeded").ok, false);
+    assert.equal(readWhopCheckoutReturn("?payment=pay_abc&status=failed").ok, false);
+  });
+});
+
 describe("PaywallModal checkout wiring", () => {
-  it("passes helper environment (not hardcoded sandbox) and fires checkout_clicked", () => {
+  it("uses Whop Elements, live environment helper, hosted fallback, and checkout_clicked", () => {
     const source = readFileSync(
       join(process.cwd(), "src/components/PaywallModal.tsx"),
       "utf8",
     );
+    assert.match(source, /from "@whop\/elements-react"/);
+    assert.match(source, /<CheckoutElement/);
+    assert.match(source, /plan=\{planId\}/);
     assert.match(source, /environment=\{checkoutEnvironment\}/);
     assert.doesNotMatch(source, /environment=["']sandbox["']/);
+    assert.doesNotMatch(source, /WhopCheckoutEmbed/);
+    assert.match(source, /getWhopHostedCheckoutUrl/);
     assert.match(source, /track\("checkout_clicked"/);
     assert.match(source, /price:\s*PRICE_SAR/);
     assert.match(source, /currency:\s*PRICE_CURRENCY/);
