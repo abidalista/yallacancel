@@ -53,11 +53,12 @@ describe("ABI-151 pricing CTA", () => {
     assert.match(pricingChunk, /حلل كشف حسابك/);
   });
 
-  it("paywall open stays on the results teaser only", () => {
+  it("paywall opens from the results teaser and a checkout return with no receipt", () => {
     const page = readFileSync(join(ROOT, "src/app/page.tsx"), "utf8");
     const opens = page.match(/setShowPaywall\(true\)/g) ?? [];
-    assert.equal(opens.length, 1);
-    assert.ok(page.indexOf("needsPaywall") < page.indexOf("setShowPaywall(true)"));
+    assert.equal(opens.length, 2);
+    assert.ok(page.indexOf("needsPaywall") < page.lastIndexOf("setShowPaywall(true)"));
+    assert.match(page, /readCheckoutReturn/);
   });
 });
 
