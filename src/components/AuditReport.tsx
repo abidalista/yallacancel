@@ -168,8 +168,8 @@ export default function AuditReport({
           </p>
           <p className="text-sm text-slate-400 mb-1">
             {ar
-              ? "جرب ارفع كشف حساب أطول (2 إلى 3 أشهر) عشان نلقى الاشتراكات المتكررة."
-              : "Try uploading a longer statement (2 to 3 months) so we can detect recurring charges."}
+              ? "جرب ارفع آخر 12 شهر. التجديد السنوي أو الربع سنوي ما يبان إلا إذا وقع داخل الملفات."
+              : "Try the last 12 months. A yearly or quarterly renewal shows up only if it landed in the files."}
           </p>
           <p className="text-sm text-slate-400">
             {ar

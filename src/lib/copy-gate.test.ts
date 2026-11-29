@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { describe, it } from "node:test";
-import { formatPriceOnce, PRICE_CURRENCY, PRICE_LABEL, PRICE_SAR } from "./format";
+import {
+  formatCoverageDate,
+  formatPriceOnce,
+  PRICE_CURRENCY,
+  PRICE_LABEL,
+  PRICE_SAR,
+  statementSpanDays,
+} from "./format";
 import { PRIVACY_ONE_LINER, translations } from "./i18n";
 
 const ROOT = process.cwd();
@@ -58,11 +65,11 @@ describe("ABI-152 privacy one-liner", () => {
   it("exports the same AR+EN sentence", () => {
     assert.equal(
       PRIVACY_ONE_LINER.ar,
-      "نحلل ملفاتك ثم نحذفها. المسار المدفوع يستخدم الذكاء الاصطناعي. ما نخزن شيء بعد التقرير."
+      "معاينة CSV تبقى في المتصفح. ملف PDF أو الفحص المدفوع يروح للسيرفر للذكاء الاصطناعي ثم ينحذف. ما نخزن شيء بعد التقرير."
     );
     assert.equal(
       PRIVACY_ONE_LINER.en,
-      "Files are analyzed then discarded. The paid path uses AI. Nothing is stored after the report."
+      "A CSV preview stays in the browser. A PDF or the paid scan is sent to our server for AI, then deleted. Nothing is stored after the report."
     );
     assert.equal(translations.ar.privacyDesc, PRIVACY_ONE_LINER.ar);
     assert.equal(translations.en.privacyDesc, PRIVACY_ONE_LINER.en);
@@ -78,6 +85,26 @@ describe("ABI-152 privacy one-liner", () => {
       const text = readFileSync(file, "utf8");
       assert.equal(banned.test(text), false, relative(ROOT, file));
     }
+  });
+});
+
+describe("IH feedback coverage", () => {
+  it("formats a statement window without ar-SA digits or hyphens", () => {
+    assert.equal(formatCoverageDate("2025-11-01"), "1 Nov 2025");
+    assert.equal(formatCoverageDate("01/11/2025"), "1 Nov 2025");
+    assert.equal(statementSpanDays("2025-11-01", "2025-11-30"), 29);
+    assert.equal(statementSpanDays("01/11/2025", "30/11/2025"), 29);
+  });
+
+  it("upload asks for 12 months and does not cap the window at 2 to 3", () => {
+    const upload = readFileSync(join(ROOT, "src/components/UploadZone.tsx"), "utf8");
+    assert.match(upload, /Drop up to 12 months of statements/);
+    assert.doesNotMatch(upload, /2 or 3 months max/);
+    assert.doesNotMatch(upload, /كحد أقصى/);
+    const page = readFileSync(join(ROOT, "src/app/page.tsx"), "utf8");
+    assert.match(page, /Not a subscription/);
+    assert.match(page, /مو اشتراك/);
+    assert.match(page, /recurring charges to review/);
   });
 });
 
@@ -155,7 +182,7 @@ describe("ABI-144/145 guide CTAs", () => {
       assert.match(fold, /ارفع كشفك/, name);
       assert.match(fold, /href="\/\?utm_source=seo_guide"/, name);
       assert.match(fold, /49 SAR/, name);
-      assert.match(fold, /نحلل ملفاتك ثم نحذفها/, name);
+      assert.match(fold, /معاينة CSV تبقى في المتصفح/, name);
       assert.doesNotMatch(fold, /تحليل على جهازك|on-device|never leaves the device/i, name);
       assert.doesNotMatch(fold, /[—–]/, name);
     }

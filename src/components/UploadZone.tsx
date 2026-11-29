@@ -199,9 +199,20 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
         }}
       >
         <p className="font-extrabold text-base sm:text-lg text-center mb-1.5 leading-snug" style={{ color: "#1A3A35" }}>
-          {ar ? "ارفع كشوفات آخر شهرين أو 3 شهور" : "Drop your last 2 to 3 months of statements"}
+          {ar ? (
+            <>
+              ارفع كشوفات آخر <Ltr>12</Ltr> شهر
+            </>
+          ) : (
+            "Drop up to 12 months of statements"
+          )}
         </p>
         <p className="text-sm text-center" style={{ color: "#4A6862" }}>
+          {ar
+            ? "التجديد السنوي يبان فقط إذا وقع داخل هالملفات"
+            : "A yearly renewal shows up only if it landed in these files"}
+        </p>
+        <p className="text-sm text-center mt-1" style={{ color: "#8AADA8" }}>
           {ar ? (
             <>
               PDF أو CSV من أي بنك · أقل من <Ltr>90</Ltr> ثانية
@@ -221,7 +232,7 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
         />
       </div>
 
-      <p className="text-xs text-center mt-3" style={{ color: "#8AADA8" }}>
+      <p className="text-[13px] text-center mt-3 leading-relaxed max-w-[520px] mx-auto" style={{ color: "#4A6862" }}>
         {ar ? PRIVACY_ONE_LINER.ar : PRIVACY_ONE_LINER.en}
       </p>
       <div className="mt-3 text-center">
@@ -306,13 +317,19 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
             </div>
 
             <p className="text-xs font-medium text-center mb-3" style={{ color: "#C2410C" }}>
-              {selectedFiles.length === 1
-                ? ar
-                  ? "أضف شهر إضافي عشان نأكد الاشتراكات المتكررة"
-                  : "Add 1 more month to confirm recurring charges"
-                : ar
-                  ? "نصيحة: ارفع كشوفات آخر شهرين أو 3 شهور كحد أقصى. الفترات الأطول بتطلّع اشتراكات قديمة وملغية"
-                  : "Tip: Upload the last 2 or 3 months max. Longer periods surface old cancelled subscriptions."}
+              {selectedFiles.length === 1 ? (
+                ar ? (
+                  "ملف واحد يغطي تواريخه فقط. أضف شهور أكثر عشان يطلع التجديد السنوي"
+                ) : (
+                  "One file only covers its own dates. Add more months so a yearly renewal can show up"
+                )
+              ) : ar ? (
+                <>
+                  <Ltr>12</Ltr> شهر يمسك التجديد السنوي. نافذة قصيرة تخفيه. والربع سنوي في شهر واحد يبان كعملية مرة واحدة
+                </>
+              ) : (
+                "12 months catches a yearly renewal. A short window hides it. A quarterly charge in one month looks like a one time payment"
+              )}
             </p>
 
             <button type="button" onClick={handleScan} className="btn-primary w-full py-3">
