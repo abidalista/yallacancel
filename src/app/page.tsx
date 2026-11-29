@@ -36,6 +36,8 @@ import {
   getPendingScanFiles,
   clearScanSession,
   getTeaserReport,
+  getTeaserSpending,
+  getFailedFileNames,
   isClaudeScan,
   getScanEngine,
   type ScanEngine,
@@ -56,6 +58,15 @@ import {
   isUsableReceiptId,
   scanErrorFromAi,
 } from "@/lib/scan-flow";
+import { readCheckoutReturn, withoutCheckoutParams } from "@/lib/whop-checkout";
+import {
+  clearCheckoutFiles,
+  clearCheckoutSnapshot,
+  loadCheckoutFiles,
+  loadCheckoutSnapshot,
+  saveCheckoutFiles,
+  saveCheckoutSnapshot,
+} from "@/lib/checkout-handoff";
 
 type Step = "landing" | "uploading" | "analyzing" | "confirm" | "results";
 type ReportTier = "teaser" | "full";
@@ -196,6 +207,7 @@ export default function HomePage() {
   const [report, setReport] = useState<Report | null>(null);
   const [parseError, setParseError] = useState<ParseError | null>(null);
   const [showPaywall, setShowPaywall] = useState(false);
+  const [receiptPrompt, setReceiptPrompt] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [txCount, setTxCount] = useState(0);
   const [analyzeStatus, setAnalyzeStatus] = useState("");
@@ -238,23 +250,46 @@ export default function HomePage() {
     }
   }, []);
 
-  // Whop 3DS / mada return: ?status=success&payment_id=pay_…
+  // Hosted checkout return. Whop appends payment_id (or payment) and status.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const paymentId = params.get("payment_id");
-    const status = params.get("status");
-    if (!paymentId || !paymentId.startsWith("pay_")) return;
-    if (status && status !== "success") return;
+    const returned = readCheckoutReturn(window.location.search);
+    if (returned.kind === "none") return;
 
-    const url = new URL(window.location.href);
-    url.searchParams.delete("payment_id");
-    url.searchParams.delete("status");
-    url.searchParams.delete("state_id");
-    url.searchParams.delete("whop_return");
-    window.history.replaceState({}, "", url.pathname + url.search);
-
-    void handlePaymentSuccess(paymentId);
+    void (async () => {
+      const restored = await restoreCheckoutHandoff();
+      if (returned.kind === "failed") {
+        setParseError({
+          type: "file_error",
+          message: "Payment did not finish",
+          messageAr: "الدفع ما اكتمل",
+          details: "If you were charged, paste your receipt from the pay screen.",
+          detailsAr: "إذا انخصم المبلغ، الصق رقم الإيصال من شاشة الدفع.",
+          suggestions: [],
+          suggestionsAr: [],
+          showBankSelector: false,
+          showPasteInput: false,
+          failedFiles: [],
+          warnings: ["payment_not_completed"],
+        });
+        setStep(restored ? "results" : "landing");
+        window.history.replaceState({}, "", withoutCheckoutParams(window.location.href));
+        return;
+      }
+      if (returned.kind === "missing_id") {
+        setReceiptPrompt(true);
+        setShowPaywall(true);
+        setStep(restored ? "results" : "landing");
+        window.history.replaceState({}, "", withoutCheckoutParams(window.location.href));
+        return;
+      }
+      await handlePaymentSuccess(returned.paymentId);
+      if (isReportUnlocked()) {
+        window.history.replaceState({}, "", withoutCheckoutParams(window.location.href));
+        clearCheckoutSnapshot();
+        await clearCheckoutFiles();
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on return from Whop
   }, []);
 
@@ -554,12 +589,50 @@ export default function HomePage() {
     }
   }
 
+  function stepAfterPayment(): "results" | "landing" {
+    return getTeaserReport() ? "results" : "landing";
+  }
+
+  async function restoreCheckoutHandoff(): Promise<boolean> {
+    const snap = loadCheckoutSnapshot();
+    let files: File[] = [];
+    try {
+      files = await loadCheckoutFiles();
+    } catch {
+      files = [];
+    }
+    if (!snap) return false;
+    storeScanSession(files, snap.report, snap.spending, snap.failed, snap.engine);
+    setReport(snap.report);
+    setBaseReport(snap.report);
+    setSpendingData(snap.spending);
+    setFailedScanFiles(snap.failed);
+    setStep("results");
+    return true;
+  }
+
+  async function persistCheckoutHandoff() {
+    const saved = getTeaserReport() || report;
+    if (!saved) return;
+    saveCheckoutSnapshot({
+      report: saved,
+      spending: getTeaserSpending() || spendingData,
+      engine: getScanEngine(),
+      failed: getFailedFileNames(),
+    });
+    try {
+      await saveCheckoutFiles(getPendingScanFiles());
+    } catch {
+      /* Checkout still opens. The receipt field remains if the return has no payment id. */
+    }
+  }
+
   async function handlePaymentSuccess(receiptId: string) {
     setShowPaywall(false);
 
     if (!isUsableReceiptId(receiptId)) {
       track(POSTHOG_EVENTS.PURCHASE_FAIL, { locale, receipt_id: String(receiptId || ""), reason: "missing_receipt" });
-      setStep("results");
+      setStep(stepAfterPayment());
       setParseError({
         type: "file_error",
         message: "Payment completed without a receipt",
@@ -579,7 +652,7 @@ export default function HomePage() {
     const valid = await verifyPaymentReceipt(receiptId);
     if (!valid) {
       track(POSTHOG_EVENTS.PURCHASE_FAIL, { locale, receipt_id: receiptId, reason: "verify_failed" });
-      setStep("results");
+      setStep(stepAfterPayment());
       setParseError({
         type: "file_error",
         message: "Payment could not be verified",
@@ -597,6 +670,7 @@ export default function HomePage() {
     }
 
     setParseError(null);
+    const spending = getTeaserSpending() || spendingData;
     savePaymentReceipt(receiptId);
     track(POSTHOG_EVENTS.PURCHASE_SUCCESS, { locale, receipt_id: receiptId });
     track(POSTHOG_EVENTS.PAYMENT_COMPLETED, { locale, unlocked: true });
@@ -613,9 +687,9 @@ export default function HomePage() {
         setIsUnlocked(true);
         setReportTier("full");
         setReport(full);
-        saveReportData(full, spendingData);
+        saveReportData(full, spending);
       }
-      setStep("results");
+      setStep(stepAfterPayment());
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
@@ -627,7 +701,7 @@ export default function HomePage() {
           showPasteInput: false,
         })
       );
-      setStep("results");
+      setStep(stepAfterPayment());
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
@@ -648,11 +722,11 @@ export default function HomePage() {
         const clear = aiReport.subscriptions.filter((s) => s.confidence === "confirmed");
         const unsure = aiReport.subscriptions.filter((s) => s.confidence === "suspicious");
         setBaseReport(aiReport);
-        storeScanSession(files, aiReport, spendingData, decision.failedFiles || [], "claude");
+        storeScanSession(files, aiReport, spending, decision.failedFiles || [], "claude");
         markReportUnlocked();
         setIsUnlocked(true);
         setReportTier("full");
-        saveReportData(aiReport, spendingData);
+        saveReportData(aiReport, spending);
 
         if (unsure.length > 0) {
           setClearCount(clear.length);
@@ -684,7 +758,7 @@ export default function HomePage() {
       );
     }
 
-    setStep("results");
+    setStep(stepAfterPayment());
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -725,6 +799,9 @@ export default function HomePage() {
     setAnalyzingPdf(false);
     clearScanSession();
     clearPaymentState();
+    clearCheckoutSnapshot();
+    void clearCheckoutFiles();
+    setReceiptPrompt(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -757,8 +834,10 @@ export default function HomePage() {
               ? report.subscriptions.slice(3).reduce((sum, sub) => sum + sub.monthlySar * 12, 0)
               : 0
           }
+          receiptPrompt={receiptPrompt}
           onClose={() => setShowPaywall(false)}
           onPaymentSuccess={handlePaymentSuccess}
+          onBeforeCheckout={persistCheckoutHandoff}
         />
       )}
 

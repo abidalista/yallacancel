@@ -35,7 +35,7 @@ Preconditions:
 
 - Paywall is only opened from this teaser (`setShowPaywall(true)` once in `src/app/page.tsx`). The landing pricing block scrolls to `#upload` and must not open the modal. Do not report teaser-unlock proven from the pricing card.
 - `49 SAR` uses Western digits and the English unit in Arabic UI. `49 ريال` is a product bug, not a locale feature.
-- Do not click `ادفع · 49 SAR` in a proof run. That embeds Whop checkout (live payment). Opening the embed is not required to prove the modal.
+- Do not click `ادفع · 49 SAR` in a proof run. That leaves the site for Whop hosted checkout (live payment). Opening checkout is not required to prove the modal.
 - If `Dev unlock (no payment)` is visible, the instance was started with `NEXT_PUBLIC_DEV_UNLOCK=true`. That is not baseline. Relanch without the flag. Using the bypass requires a separate, labeled run that then checks `localStorage yc_unlocked`.
 - Pasting a `pay_` receipt or founder code talks to `/api/verify-payment`. Without `WHOP_API_KEY` / `FOUNDER_ACCESS_TOKEN` that path must fail closed. Do not seed those secrets to make it pass.
 - `src/components/AuditReport.tsx` filter chips (`الكل` / `يُلغى`) are not on the live results path. Do not drive them as this feature.
