@@ -2,12 +2,18 @@
 
 import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, FolderOpen, FileDown, Link2, BookOpen, Loader2, Mail, Zap } from "lucide-react";
-import { WhopCheckoutEmbed } from "@whop/checkout/react";
+import { X, FolderOpen, FileDown, Link2, BookOpen, Mail, Zap } from "lucide-react";
+import { Checkout, CheckoutElement, WhopElements } from "@whop/elements-react";
+import { loadWhop } from "@whop/elements";
 import { PRICE_LABEL, PRICE_SAR, PRICE_CURRENCY, normalizeAccessCode, formatHeadlineYearly, subscriptionCountLabel } from "@/lib/format";
 import { track as capturePostHog, POSTHOG_EVENTS } from "@/lib/analytics";
 import { track } from "@/lib/track";
-import { getWhopCheckoutEnvironment, getWhopPlanId } from "@/lib/whop-checkout";
+import {
+  getWhopCheckoutEnvironment,
+  getWhopCheckoutReturnUrl,
+  getWhopHostedCheckoutUrl,
+  getWhopPlanId,
+} from "@/lib/whop-checkout";
 import Ltr from "@/components/Ltr";
 
 interface PaywallModalProps {
@@ -52,6 +58,11 @@ export default function PaywallModal({
   const planId = getWhopPlanId();
   const checkoutEnvironment = getWhopCheckoutEnvironment();
   const hasHiddenValue = hiddenCount > 0 && hiddenYearlySar > 0;
+  const [whopElements, setWhopElements] = useState<ReturnType<typeof loadWhop> | null>(null);
+
+  useEffect(() => {
+    setWhopElements(loadWhop());
+  }, []);
 
   useEffect(() => {
     const props = {
@@ -267,48 +278,56 @@ export default function PaywallModal({
                     : "Use your real email so we can send your report"}
                 </span>
               </div>
-              <WhopCheckoutEmbed
-                planId={planId}
-                environment={checkoutEnvironment}
-                theme="light"
-                skipRedirect
-                returnUrl={
-                  typeof window !== "undefined"
-                    ? `${window.location.origin}${window.location.pathname}?whop_return=1`
-                    : undefined
-                }
-                onComplete={(_planId, receiptId) => {
-                  // Never invent a fake id. Reject missing receipts and the whop_paid placeholder.
-                  if (!receiptId || receiptId === "whop_paid" || !receiptId.startsWith("pay_")) {
-                    capturePostHog(POSTHOG_EVENTS.PAYMENT_FAILED, {
-                      locale,
-                      plan_id: planId,
-                      reason: "missing_receipt",
-                    });
-                    capturePostHog(POSTHOG_EVENTS.PURCHASE_FAIL, {
-                      locale,
-                      plan_id: planId,
-                      reason: "missing_receipt",
-                    });
-                    setCheckoutError(true);
-                    setReceiptMissing(true);
-                    setShowCode(true);
-                    return;
-                  }
-                  setCheckoutError(false);
-                  capturePostHog(POSTHOG_EVENTS.PAYMENT_COMPLETED, {
-                    locale,
-                    plan_id: planId,
-                    receipt_prefix: "pay_",
-                  });
-                  onPaymentSuccess(receiptId);
-                }}
-                fallback={
-                  <div className="flex items-center justify-center py-16">
-                    <Loader2 size={24} className="animate-spin text-[#00A651]" />
-                  </div>
-                }
-              />
+              {whopElements ? (
+                <WhopElements
+                  elements={whopElements}
+                  environment={checkoutEnvironment}
+                  appearance={{ theme: { appearance: "light", accentColor: "teal" } }}
+                >
+                  <Checkout
+                    plan={planId}
+                    returnUrl={
+                      typeof window !== "undefined"
+                        ? getWhopCheckoutReturnUrl(window.location.origin, window.location.pathname)
+                        : undefined
+                    }
+                    onComplete={(completion) => {
+                      const receiptId =
+                        completion.result === "payment" ? completion.paymentId : "";
+                      // Never invent a fake id. Reject missing receipts and the whop_paid placeholder.
+                      if (!receiptId || receiptId === "whop_paid" || !receiptId.startsWith("pay_")) {
+                        capturePostHog(POSTHOG_EVENTS.PAYMENT_FAILED, {
+                          locale,
+                          plan_id: planId,
+                          reason: "missing_receipt",
+                        });
+                        capturePostHog(POSTHOG_EVENTS.PURCHASE_FAIL, {
+                          locale,
+                          plan_id: planId,
+                          reason: "missing_receipt",
+                        });
+                        setCheckoutError(true);
+                        setReceiptMissing(true);
+                        setShowCode(true);
+                        return;
+                      }
+                      setCheckoutError(false);
+                      capturePostHog(POSTHOG_EVENTS.PAYMENT_COMPLETED, {
+                        locale,
+                        plan_id: planId,
+                        receipt_prefix: "pay_",
+                      });
+                      onPaymentSuccess(receiptId);
+                    }}
+                  >
+                    <CheckoutElement />
+                  </Checkout>
+                </WhopElements>
+              ) : (
+                <div className="flex items-center justify-center py-16">
+                  <span className="text-sm text-slate-400">{ar ? "جاري التحميل" : "Loading"}</span>
+                </div>
+              )}
               {checkoutError && (
                 <p className="text-xs text-red-600 text-center mt-3">
                   {ar
@@ -316,9 +335,17 @@ export default function PaywallModal({
                     : "Payment went through but we did not get a receipt id. Contact support. Do not pay again."}
                 </p>
               )}
+              <a
+                href={getWhopHostedCheckoutUrl(planId, checkoutEnvironment)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block w-full text-center text-sm mt-3 py-2 text-slate-500"
+              >
+                {ar ? "ما فتح؟ ادفع على Whop" : "Did not open? Pay on Whop"}
+              </a>
               <button
                 onClick={() => setShowCheckout(false)}
-                className="w-full text-center text-sm mt-3 py-2 text-slate-400"
+                className="w-full text-center text-sm py-2 text-slate-400"
               >
                 {ar ? "رجوع" : "Back"}
               </button>

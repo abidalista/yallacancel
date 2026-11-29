@@ -14,9 +14,9 @@ export function getWhopPlanId(): string {
 }
 
 /**
- * `@whop/checkout` iframe host:
- * - production → https://whop.com/embedded/checkout/{planId}/
- * - sandbox → https://sandbox.whop.com/embedded/checkout/{planId}/
+ * `@whop/elements` environment:
+ * - production → live Whop (real money)
+ * - sandbox → sandbox.whop.com (local `next dev` only)
  *
  * `next build` (Cloudflare Pages prod and preview) inlines NODE_ENV=production,
  * so this cannot return sandbox on a shipped site even if
@@ -26,4 +26,39 @@ export function getWhopCheckoutEnvironment(): WhopCheckoutEnvironment {
   if (process.env.NODE_ENV === "production") return "production";
   if (process.env.NEXT_PUBLIC_WHOP_ENVIRONMENT === "sandbox") return "sandbox";
   return "production";
+}
+
+export function getWhopCheckoutOrigin(
+  environment: WhopCheckoutEnvironment = getWhopCheckoutEnvironment(),
+): string {
+  return environment === "sandbox" ? "https://sandbox.whop.com" : "https://whop.com";
+}
+
+/** Hosted checkout that already works for plan_3E0V8cxU8VYXI. Fallback if the embed dies. */
+export function getWhopHostedCheckoutUrl(
+  planId: string = getWhopPlanId(),
+  environment: WhopCheckoutEnvironment = getWhopCheckoutEnvironment(),
+): string {
+  return `${getWhopCheckoutOrigin(environment)}/checkout/${planId}`;
+}
+
+export function getWhopCheckoutReturnUrl(origin: string, pathname: string): string {
+  const path = pathname || "/";
+  return `${origin}${path}?whop_return=1`;
+}
+
+/**
+ * Whop Elements appends `payment` + `status=succeeded`.
+ * Older embeds used `payment_id` + `status=success`.
+ */
+export function readWhopCheckoutReturn(search: string): {
+  paymentId: string | null;
+  ok: boolean;
+} {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const raw = params.get("payment") || params.get("payment_id");
+  const paymentId = raw && raw.startsWith("pay_") ? raw : null;
+  const status = params.get("status");
+  const statusOk = !status || status === "success" || status === "succeeded";
+  return { paymentId, ok: Boolean(paymentId) && statusOk };
 }
