@@ -10,8 +10,6 @@
     "test": "npx --yes tsx --test src/lib/subscription-rules.test.ts src/lib/cancel-db.test.ts src/lib/services/subscription-analyzer.test.ts src/lib/scan-flow.test.ts src/lib/demo-statement.test.ts src/lib/copy-gate.test.ts src/lib/whop-checkout.test.ts src/lib/track.test.ts"
   },
   "dependencies": {
-    "@whop/elements": "^1.10.0",
-    "@whop/elements-react": "^1.10.0",
     "framer-motion": "^12.34.3",
     "lucide-react": "^0.575.0",
     "next": "^16.1.6",

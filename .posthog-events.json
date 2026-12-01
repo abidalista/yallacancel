@@ -51,7 +51,7 @@
   },
   {
     "event": "checkout_start",
-    "description": "Fired when the user clicks through to Whop checkout.",
+    "description": "Fired when the user clicks through to hosted Whop checkout.",
     "file": "src/components/PaywallModal.tsx"
   },
   {

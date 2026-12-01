@@ -14,9 +14,9 @@ export function getWhopPlanId(): string {
 }
 
 /**
- * `@whop/elements` environment:
- * - production → live Whop (real money)
- * - sandbox → sandbox.whop.com (local `next dev` only)
+ * Hosted checkout host:
+ * - production → https://whop.com/checkout/{planId}
+ * - sandbox → https://sandbox.whop.com/checkout/{planId} (`next dev` only)
  *
  * `next build` (Cloudflare Pages prod and preview) inlines NODE_ENV=production,
  * so this cannot return sandbox on a shipped site even if
@@ -34,7 +34,7 @@ export function getWhopCheckoutOrigin(
   return environment === "sandbox" ? "https://sandbox.whop.com" : "https://whop.com";
 }
 
-/** Hosted checkout that already works for plan_3E0V8cxU8VYXI. Fallback if the embed dies. */
+/** Live hosted checkout for the pay CTA. Apple Pay / Google Pay live here. */
 export function getWhopHostedCheckoutUrl(
   planId: string = getWhopPlanId(),
   environment: WhopCheckoutEnvironment = getWhopCheckoutEnvironment(),
@@ -48,7 +48,7 @@ export function getWhopCheckoutReturnUrl(origin: string, pathname: string): stri
 }
 
 /**
- * Whop Elements appends `payment` + `status=succeeded`.
+ * Hosted / Elements return: `payment` + `status=succeeded`.
  * Older embeds used `payment_id` + `status=success`.
  */
 export function readWhopCheckoutReturn(search: string): {
