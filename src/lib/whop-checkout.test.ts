@@ -91,18 +91,18 @@ describe("readWhopCheckoutReturn", () => {
 });
 
 describe("PaywallModal checkout wiring", () => {
-  it("uses Whop Elements, live environment helper, hosted fallback, and checkout_clicked", () => {
+  it("pays on hosted Whop (no embed) and fires checkout_clicked", () => {
     const source = readFileSync(
       join(process.cwd(), "src/components/PaywallModal.tsx"),
       "utf8",
     );
-    assert.match(source, /from "@whop\/elements-react"/);
-    assert.match(source, /<CheckoutElement/);
-    assert.match(source, /plan=\{planId\}/);
-    assert.match(source, /environment=\{checkoutEnvironment\}/);
-    assert.doesNotMatch(source, /environment=["']sandbox["']/);
-    assert.doesNotMatch(source, /WhopCheckoutEmbed/);
     assert.match(source, /getWhopHostedCheckoutUrl/);
+    assert.match(source, /href=\{hostedCheckoutUrl\}/);
+    assert.match(source, /method: "whop_hosted"/);
+    assert.doesNotMatch(source, /@whop\/elements/);
+    assert.doesNotMatch(source, /CheckoutElement/);
+    assert.doesNotMatch(source, /WhopCheckoutEmbed/);
+    assert.doesNotMatch(source, /environment=["']sandbox["']/);
     assert.match(source, /track\("checkout_clicked"/);
     assert.match(source, /price:\s*PRICE_SAR/);
     assert.match(source, /currency:\s*PRICE_CURRENCY/);
