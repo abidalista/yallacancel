@@ -4,7 +4,14 @@ import { useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, FileText } from "lucide-react";
 import { formatBytes, truncateFilename } from "@/lib/format";
+import { track, POSTHOG_EVENTS } from "@/lib/analytics";
+import {
+  DEMO_STATEMENT_FILENAME,
+  DEMO_STATEMENT_URL,
+  demoStatementFile,
+} from "@/lib/demo-statement";
 import Ltr from "@/components/Ltr";
+import { PRIVACY_ONE_LINER } from "@/lib/i18n";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_TOTAL_SIZE = 25 * 1024 * 1024;
@@ -26,6 +33,7 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
   const [selectedFiles, setSelectedFiles] = useState<SelectedFile[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileTip, setFileTip] = useState<string | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const ar = locale === "ar";
 
@@ -128,7 +136,31 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
 
   function handleScan() {
     if (selectedFiles.length === 0) return;
+    track(POSTHOG_EVENTS.FILE_UPLOADED, { file_count: selectedFiles.length, locale });
     onScan(selectedFiles.map((f) => f.file));
+  }
+
+  async function handleDemo(e: React.MouseEvent) {
+    e.stopPropagation();
+    e.preventDefault();
+    if (demoLoading) return;
+    setFileError(null);
+    setFileTip(null);
+    setDemoLoading(true);
+    try {
+      const res = await fetch(DEMO_STATEMENT_URL);
+      if (!res.ok) throw new Error("demo_missing");
+      const blob = await res.blob();
+      const file = demoStatementFile(blob);
+      if (file.name !== DEMO_STATEMENT_FILENAME || file.size === 0) {
+        throw new Error("demo_empty");
+      }
+      track(POSTHOG_EVENTS.SAMPLE_DATA_TRIED, { locale });
+      onScan([file]);
+    } catch {
+      setDemoLoading(false);
+      setFileError(ar ? "المثال ما تحمّل. جرّب ترفع ملفك." : "Demo failed to load. Upload your own file.");
+    }
   }
 
   const totalSize = selectedFiles.reduce((s, f) => s + f.size, 0);
@@ -167,9 +199,20 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
         }}
       >
         <p className="font-extrabold text-base sm:text-lg text-center mb-1.5 leading-snug" style={{ color: "#1A3A35" }}>
-          {ar ? "ارفع كشوفات آخر شهرين أو 3 شهور" : "Drop your last 2-3 months of statements"}
+          {ar ? (
+            <>
+              ارفع كشوفات آخر <Ltr>12</Ltr> شهر
+            </>
+          ) : (
+            "Drop up to 12 months of statements"
+          )}
         </p>
         <p className="text-sm text-center" style={{ color: "#4A6862" }}>
+          {ar
+            ? "التجديد السنوي يبان فقط إذا وقع داخل هالملفات"
+            : "A yearly renewal shows up only if it landed in these files"}
+        </p>
+        <p className="text-sm text-center mt-1" style={{ color: "#8AADA8" }}>
           {ar ? (
             <>
               PDF أو CSV من أي بنك · أقل من <Ltr>90</Ltr> ثانية
@@ -189,11 +232,26 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
         />
       </div>
 
-      <p className="text-xs text-center mt-3" style={{ color: "#8AADA8" }}>
-        {ar
-          ? "ملفاتك تتحلل وتنحذف فوراً. ما نخزن شي."
-          : "Your files are analyzed and immediately discarded. Nothing is stored."}
+      <p className="text-[13px] text-center mt-3 leading-relaxed max-w-[520px] mx-auto" style={{ color: "#4A6862" }}>
+        {ar ? PRIVACY_ONE_LINER.ar : PRIVACY_ONE_LINER.en}
       </p>
+      <div className="mt-3 text-center">
+        <button
+          type="button"
+          onClick={handleDemo}
+          disabled={demoLoading}
+          aria-busy={demoLoading}
+          className="btn-ghost min-h-11 px-5 text-sm disabled:opacity-50"
+        >
+          {demoLoading
+            ? ar
+              ? "نحمل المثال..."
+              : "Loading sample..."
+            : ar
+              ? "ما عندك كشف؟ جرّب مثال جاهز"
+              : "No statement handy? Try a sample"}
+        </button>
+      </div>
 
       {fileError && (
         <p className="text-xs text-red-500 text-center mt-2 whitespace-pre-line">{fileError}</p>
@@ -259,13 +317,19 @@ export default function UploadZone({ locale, onScan }: UploadZoneProps) {
             </div>
 
             <p className="text-xs font-medium text-center mb-3" style={{ color: "#C2410C" }}>
-              {selectedFiles.length === 1
-                ? ar
-                  ? "أضف شهر إضافي عشان نأكد الاشتراكات المتكررة"
-                  : "Add 1 more month to confirm recurring charges"
-                : ar
-                  ? "نصيحة: ارفع كشوفات آخر شهرين أو 3 شهور كحد أقصى. الفترات الأطول بتطلّع اشتراكات قديمة وملغية"
-                  : "Tip: Upload the last 2 or 3 months max. Longer periods surface old cancelled subscriptions."}
+              {selectedFiles.length === 1 ? (
+                ar ? (
+                  "ملف واحد يغطي تواريخه فقط. أضف شهور أكثر عشان يطلع التجديد السنوي"
+                ) : (
+                  "One file only covers its own dates. Add more months so a yearly renewal can show up"
+                )
+              ) : ar ? (
+                <>
+                  <Ltr>12</Ltr> شهر يمسك التجديد السنوي. نافذة قصيرة تخفيه. والربع سنوي في شهر واحد يبان كعملية مرة واحدة
+                </>
+              ) : (
+                "12 months catches a yearly renewal. A short window hides it. A quarterly charge in one month looks like a one time payment"
+              )}
             </p>
 
             <button type="button" onClick={handleScan} className="btn-primary w-full py-3">

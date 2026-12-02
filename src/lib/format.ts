@@ -3,7 +3,9 @@ const intFormatter = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 0,
 });
 
-export const PRICE_LABEL = "49 SAR";
+export const PRICE_SAR = 49;
+export const PRICE_CURRENCY = "SAR";
+export const PRICE_LABEL = `${PRICE_SAR} ${PRICE_CURRENCY}`;
 
 /** Support inbox — used only in mailto: links, never shown in UI */
 export const SUPPORT_EMAIL = "theamsh@gmail.com";
@@ -54,10 +56,9 @@ export function formatSarMo(n: number): string {
   return `${formatMoney(n)} SAR/mo`;
 }
 
-/** Monthly subscription cost — Arabic uses ريال/شهر */
-export function formatSubCost(monthly: number, ar: boolean): string {
-  const amount = formatMoney(monthly);
-  return ar ? `${amount} ريال/شهر` : `${amount} SAR/mo`;
+/** Monthly subscription cost — Western digits + English unit in both locales */
+export function formatSubCost(monthly: number, _ar?: boolean): string {
+  return `${formatMoney(monthly)} SAR/mo`;
 }
 
 const CURRENCY_SYMBOL: Record<string, string> = {
@@ -75,16 +76,16 @@ export function formatHeadlineYearly(yearlySar: number, _ar?: boolean): string {
   return `${amount} SAR/year`;
 }
 
-/** JFC-style native yearly display: $316/yr · €210/yr · 672 ريال/سنة */
+/** JFC-style native yearly display: $316/yr · €210/yr · 672 SAR/yr */
 export function formatNativeYearly(
   yearly: number,
   currency: string | undefined,
-  ar: boolean
+  _ar?: boolean
 ): string {
   const cur = (currency || "SAR").toUpperCase();
   const amount = formatMoney(yearly);
   if (cur === "SAR") {
-    return ar ? `${amount} ريال/سنة` : `${amount} SAR/yr`;
+    return `${amount} SAR/yr`;
   }
   const sym = CURRENCY_SYMBOL[cur];
   if (sym) {
@@ -98,20 +99,20 @@ export function formatNativeYearly(
 export function formatNativeMonthly(
   monthly: number,
   currency: string | undefined,
-  ar: boolean
+  _ar?: boolean
 ): string {
   const cur = (currency || "SAR").toUpperCase();
   const amount = formatMoney(monthly);
   if (cur === "SAR") {
-    return ar ? `${amount} ريال/شهر` : `${amount} SAR/mo`;
+    return `${amount} SAR/mo`;
   }
   const sym = CURRENCY_SYMBOL[cur] ?? `${cur} `;
   if (sym.endsWith(" ")) return `${sym}${amount}/mo`;
   return `${sym}${amount}/mo`;
 }
 
-export function formatPriceOnce(ar: boolean): string {
-  return ar ? "49 ريال" : "49 SAR";
+export function formatPriceOnce(_ar?: boolean): string {
+  return PRICE_LABEL;
 }
 
 export function formatSarYr(n: number): string {
@@ -130,6 +131,44 @@ export function fileCountLabel(count: number, ar: boolean): string {
     return `${count} ملف`;
   }
   return count === 1 ? "1 file" : `${count} files`;
+}
+
+/** Inclusive day span of a statement window. Null when a date will not parse. */
+export function statementSpanDays(from: string, to: string): number | null {
+  const start = parseStatementDate(from);
+  const end = parseStatementDate(to);
+  if (!start || !end) return null;
+  return Math.round(Math.abs(end.getTime() - start.getTime()) / 86400000);
+}
+
+/** Western date for coverage copy: `1 Nov 2025`. Avoids ar-SA digits and hyphens. */
+export function formatCoverageDate(raw: string): string {
+  const d = parseStatementDate(raw);
+  if (!d) return raw;
+  return d.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function parseStatementDate(raw: string): Date | null {
+  const value = raw.trim();
+  if (!value) return null;
+  const slash = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slash) {
+    const day = slash[1].padStart(2, "0");
+    const month = slash[2].padStart(2, "0");
+    const d = new Date(`${slash[3]}-${month}-${day}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const d = new Date(`${iso[1]}-${iso[2]}-${iso[3]}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
 }
 
 export function subscriptionCountLabel(count: number, ar: boolean): string {

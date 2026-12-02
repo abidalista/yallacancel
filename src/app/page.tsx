@@ -20,31 +20,44 @@ import {
   analyzeTransactions,
   analyzeSpending,
   analyzeStatementsWithAI,
-  mergeSubscriptionReports,
   buildServerUploadFiles,
 } from "@/lib/services";
 import type { SpendingBreakdown as SpendingData } from "@/lib/services";
 import { AuditReport as Report, Subscription, Transaction, BankId } from "@/lib/types";
 import { getCancelInfo } from "@/lib/cancel-db";
 import BrandLogo from "@/components/BrandLogo";
-import { formatInt, formatHeadlineYearly, formatPriceOnce, fileCountLabel, subscriptionCountLabel, truncateFilename } from "@/lib/format";
+import { formatInt, formatHeadlineYearly, formatNativeYearly, formatPriceOnce, fileCountLabel, subscriptionCountLabel, truncateFilename, formatCoverageDate, statementSpanDays, PRICE_LABEL } from "@/lib/format";
+import { PRIVACY_ONE_LINER } from "@/lib/i18n";
 import Ltr from "@/components/Ltr";
+import HomeJsonLd from "@/components/HomeJsonLd";
+import { track, POSTHOG_EVENTS } from "@/lib/analytics";
 import {
   storeScanSession,
   getPendingScanFiles,
   clearScanSession,
   getTeaserReport,
-  getTeaserSpending,
   isClaudeScan,
+  getScanEngine,
   type ScanEngine,
 } from "@/lib/scan-session";
 import {
   savePaymentReceipt,
+  getPaymentReceipt,
+  getReportData,
   isReportUnlocked,
   saveReportData,
   clearPaymentState,
+  markReportUnlocked,
 } from "@/lib/payment-store";
+import { readWhopCheckoutReturn } from "@/lib/whop-checkout";
 import { verifyPaymentReceipt } from "@/lib/verify-payment";
+import {
+  decidePayAiResult,
+  decidePayUnlock,
+  decideTeaserScan,
+  isUsableReceiptId,
+  scanErrorFromAi,
+} from "@/lib/scan-flow";
 
 type Step = "landing" | "uploading" | "analyzing" | "confirm" | "results";
 type ReportTier = "teaser" | "full";
@@ -63,8 +76,6 @@ interface ParseError {
   warnings: string[];
 }
 
-const AR_PRICE = "49 ريال";
-
 const BANKS = [
   { name: "الراجحي", domain: "alrajhibank.com.sa" },
   { name: "الأهلي", domain: "alahli.com" },
@@ -79,8 +90,8 @@ const BANKS = [
 
 const PROBLEM_STATS = [
   {
-    headlineAr: "382 ريال/شهر",
-    headlineEn: "382 Riyal/mo",
+    headlineAr: "382 SAR/mo",
+    headlineEn: "382 SAR/mo",
     bodyAr: "متوسط صرف السعودي على الاشتراكات",
     bodyEn: "Average spend of the Saudi on subscriptions",
   },
@@ -104,8 +115,8 @@ const STEPS = [
     icon: Upload,
     titleAr: "ارفع كشف حسابك",
     titleEn: "Upload your statement",
-    descAr: "نزّل كشف حسابك من تطبيق بنكك (CSV أو PDF). أو جرّب بمثال جاهز بدون ملف.",
-    descEn: "Download your statement from your banking app (CSV or PDF). Or try the demo · no file needed.",
+    descAr: "نزّل آخر 12 شهر من تطبيق بنكك (CSV أو PDF). أو جرّب بمثال جاهز بدون ملف.",
+    descEn: "Download up to 12 months from your banking app (CSV or PDF). Or try the demo · no file needed.",
   },
   {
     num: "2",
@@ -118,10 +129,10 @@ const STEPS = [
   {
     num: "3",
     icon: Link2,
-    titleAr: "الغي بضغطة زر",
-    titleEn: "Cancel in one click",
-    descAr: "لكل اشتراك رابط إلغاء مباشر. اضغط وألغي · بدون دوخة أو بحث.",
-    descEn: "Every subscription has a direct cancel link. Click and cancel · no searching or runaround.",
+    titleAr: "افتح صفحة الإلغاء",
+    titleEn: "Open the cancel page",
+    descAr: "للخدمات المعروفة رابط إلغاء مباشر. اضغط وألغي من صفحة الخدمة. إذا ما عندنا رابط، نكتب ذلك بصراحة.",
+    descEn: "Known services get a direct cancel link. Tap and cancel on the merchant page. If we have no link, we say so.",
   },
 ];
 
@@ -144,28 +155,40 @@ const TESTIMONIALS: { quote: string; name: string; role: string; initial: string
 
 const FAQ_ITEMS = [
   {
-    q: "هل بياناتي آمنة؟",
-    a: "نقرأ CSV و PDF على السيرفر (Claude + LlamaParse). ما نخزن ملفاتك بعد التحليل.",
+    qAr: "هل بياناتي آمنة؟",
+    aAr: PRIVACY_ONE_LINER.ar,
+    qEn: "Are my files safe?",
+    aEn: PRIVACY_ONE_LINER.en,
   },
   {
-    q: "أي بنوك تدعمون؟",
-    a: "ندعم البنوك السعودية (الراجحي، الأهلي، الرياض، وغيرها) بالإضافة إلى Revolut و Crypto.com. CSV أوضح من PDF.",
+    qAr: "أي بنوك تدعمون؟",
+    aAr: "ندعم البنوك السعودية (الراجحي، الأهلي، الرياض، وغيرها) بالإضافة إلى Revolut و Crypto.com. CSV أوضح من PDF.",
+    qEn: "Which banks do you support?",
+    aEn: "Saudi banks (Al Rajhi, SNB, Riyad, and others) plus Revolut and Crypto.com. CSV is clearer than PDF.",
   },
   {
-    q: "كيف أنزّل كشف حسابي؟",
-    a: "افتح تطبيق بنكك → الحسابات → كشف الحساب → اختر آخر 3 إلى 6 أشهر → نزّله كـ CSV أو PDF.",
+    qAr: "كيف أنزّل كشف حسابي؟",
+    aAr: "افتح تطبيق بنكك ثم الحسابات ثم كشف الحساب. اختر آخر 12 شهر. نزّله كـ CSV أو PDF. نافذة أقصر ممكن تخفي التجديد السنوي.",
+    qEn: "How do I download my statement?",
+    aEn: "Open your bank app, then Accounts, then Statement. Pick the last 12 months. Download CSV or PDF. A shorter window can hide a yearly renewal.",
   },
   {
-    q: "هل الأداة مجانية؟",
-    a: "الفحص مجاني ويطلع لك الاشتراكات. فتح القائمة كاملة وروابط الإلغاء بـ 49 ريال مرة واحدة.",
+    qAr: "هل الأداة مجانية؟",
+    aAr: "الفحص مجاني ويطلع لك الاشتراكات. فتح القائمة كاملة وروابط الإلغاء بـ 49 SAR مرة واحدة.",
+    qEn: "Is it free?",
+    aEn: "The scan is free and shows your subscriptions. Unlock the full list and cancel links for 49 SAR once.",
   },
   {
-    q: "هل يلا كانسل يلغي الاشتراكات عني؟",
-    a: "حالياً نوفر لك تقرير تفصيلي مع روابط إلغاء مباشرة. الإلغاء نفسه تسويه بنفسك عبر الرابط · عادة يأخذ أقل من دقيقة لكل اشتراك.",
+    qAr: "هل يلا كانسل يلغي الاشتراكات عني؟",
+    aAr: "حالياً نوفر لك تقرير تفصيلي مع روابط إلغاء مباشرة. الإلغاء نفسه تسويه بنفسك عبر الرابط · عادة يأخذ أقل من دقيقة لكل اشتراك.",
+    qEn: "Does Yalla Cancel cancel for me?",
+    aEn: "We give you a report with direct cancel links. You cancel yourself via the link · usually under a minute per subscription.",
   },
   {
-    q: "كيف أتواصل معكم؟",
-    a: "اضغط «تواصل معنا» في أسفل الصفحة — يفتح بريدك مباشرة. نرد عادة خلال يوم عمل.",
+    qAr: "كيف أتواصل معكم؟",
+    aAr: "اضغط «تواصل معنا» في أسفل الصفحة. يفتح بريدك مباشرة. نرد عادة خلال يوم عمل.",
+    qEn: "How do I contact you?",
+    aEn: "Tap Contact at the bottom of the page. It opens your email. We usually reply within one business day.",
   },
 ];
 
@@ -192,6 +215,8 @@ export default function HomePage() {
   const [clearCount, setClearCount] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [baseReport, setBaseReport] = useState<Report | null>(null);
+  const [analyzingPdf, setAnalyzingPdf] = useState(false);
+  const [reviewMarks, setReviewMarks] = useState<Record<string, "keep" | "dismiss">>({});
   const heroRef = useRef<HTMLElement>(null);
 
 
@@ -203,9 +228,42 @@ export default function HomePage() {
   }, [locale, ar]);
 
   useEffect(() => {
+    if (step !== "landing") return;
+    track(POSTHOG_EVENTS.LANDING_VIEW, { locale });
+    // locale is sampled at view time; do not re-fire on language toggle
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
+  useEffect(() => {
     if (isReportUnlocked()) {
       setIsUnlocked(true);
     }
+  }, []);
+
+  // Whop 3DS / mada return: payment + status=succeeded (also payment_id + success).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const returned = readWhopCheckoutReturn(window.location.search);
+    if (!returned.ok || !returned.paymentId) return;
+
+    const stored = getReportData();
+    if (stored.report) {
+      setReport(stored.report);
+      setSpendingData(stored.spending);
+      storeScanSession([], stored.report, stored.spending, [], getScanEngine());
+      setStep("results");
+    }
+
+    const url = new URL(window.location.href);
+    url.searchParams.delete("payment");
+    url.searchParams.delete("payment_id");
+    url.searchParams.delete("status");
+    url.searchParams.delete("state_id");
+    url.searchParams.delete("whop_return");
+    window.history.replaceState({}, "", url.pathname + url.search);
+
+    void handlePaymentSuccess(returned.paymentId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on return from Whop
   }, []);
 
   useEffect(() => {
@@ -236,9 +294,17 @@ export default function HomePage() {
     storeScanSession(files, finalReport, spending, failed, engine);
     setReport(finalReport);
     setSpendingData(spending);
-    setReportTier("teaser");
+    if (!isReportUnlocked()) {
+      setReportTier("teaser");
+    }
     setUnsureSubs([]);
     setStep("results");
+    track(POSTHOG_EVENTS.PREVIEW_SHOWN, {
+      locale,
+      subscription_count: finalReport.subscriptions.length,
+      engine,
+      file_count: files.length,
+    });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -321,6 +387,10 @@ export default function HomePage() {
   }
 
   async function handleScan(files: File[], bankOverride?: BankId) {
+    track(POSTHOG_EVENTS.UPLOAD_START, {
+      locale,
+      file_count: files.length,
+    });
     setParseError(null);
     setStep("uploading");
     setTxCount(0);
@@ -330,8 +400,11 @@ export default function HomePage() {
     setTotalScanFiles(files.length);
     setReportTier("teaser");
     setIsUnlocked(false);
+    setReviewMarks({});
     setUnsureSubs([]);
+    setAnalyzingPdf(files.some((f) => /\.pdf$/i.test(f.name)));
     setAnalyzeStatus(ar ? "جاري رفع الملفات..." : "Uploading files...");
+    track(POSTHOG_EVENTS.ANALYSIS_STARTED, { file_count: files.length, locale });
     window.scrollTo({ top: 0, behavior: "smooth" });
 
     const uploadStarted = Date.now();
@@ -401,78 +474,47 @@ export default function HomePage() {
       const localCount = localReport?.subscriptions.length ?? 0;
       const scanStarted = Date.now();
 
-      // CSV-only with local hits → instant (skip 60–90s server wait)
-      let result: Report;
-      let engine: ScanEngine;
-      let scanFailedFiles = failedFiles;
-
+      let aiResult: Awaited<ReturnType<typeof analyzeStatementsWithAI>> | null = null;
       if (!hasPdf && localReport && localCount > 0) {
-        result = localReport;
-        engine = "local";
+        // CSV-only with local hits → instant (skip 60 to 90s server wait)
       } else {
         const serverFiles = buildServerUploadFiles(files, pdfTexts);
-        const aiResult = await analyzeStatementsWithAI(serverFiles);
-
-        if (aiResult.success) {
-          if (aiResult.fileErrors?.length) {
-            scanFailedFiles = aiResult.fileErrors.map(
-              (e) => e.split(":")[0]?.trim() || e
-            );
-          }
-          const claudeCount = aiResult.report.subscriptions.length;
-
-          if (claudeCount > 0 && localCount > 0) {
-            result = mergeSubscriptionReports(aiResult.report, localReport!);
-            engine = "claude";
-          } else if (claudeCount > 0) {
-            result = aiResult.report;
-            engine = "claude";
-          } else if (localReport && localCount > 0) {
-            result = localReport;
-            engine = "local";
-          } else if (localReport) {
-            result = localReport;
-            engine = "local";
-          } else {
-            result = aiResult.report;
-            engine = "claude";
-          }
-
-          if (aiResult.report.analyzedTransactions > 0) {
-            setTxCount(aiResult.report.analyzedTransactions);
-          } else if (identified > 0) {
-            setTxCount(identified);
-          }
-        } else if (localReport) {
-          console.warn("[scan] Server failed, local fallback:", aiResult.error);
-          result = localReport;
-          engine = "local";
-          setTxCount(identified);
-        } else {
-          console.error("[scan] Server and local both failed:", aiResult.error);
-          setParseError({
-            type: "file_error",
-            message: "Could not analyze files",
-            messageAr: "ما قدرنا نحلل الملفات",
-            details:
-              aiResult.error?.includes("404") || aiResult.error?.includes("not_found")
-                ? "AI scan is temporarily unavailable. Try again in a minute."
-                : aiResult.error || "Try CSV or PDF again.",
-            detailsAr:
-              aiResult.error?.includes("404") || aiResult.error?.includes("not_found")
-                ? "الفحص بالذكاء الاصطناعي مو متاح حالياً. جرب بعد دقيقة."
-                : "جرب مرة ثانية — CSV أو PDF من تطبيق البنك.",
-            suggestions: ["Use CSV if PDF fails", "Try again in a minute"],
-            suggestionsAr: ["جرّب CSV لو PDF ما انقرأ", "جرب بعد دقيقة"],
-            showBankSelector: false,
-            showPasteInput: true,
-            failedFiles,
-            warnings: ["server_and_local_failed"],
-          });
-          setRetryFiles(files);
-          setStep("landing");
-          return;
+        if (hasPdf) {
+          setAnalyzeStatus(ar ? "نقرأ ملف PDF..." : "Reading your PDF...");
         }
+        aiResult = await analyzeStatementsWithAI(serverFiles);
+      }
+
+      const decision = decideTeaserScan({
+        hasPdf,
+        localReport,
+        localCount,
+        aiResult,
+      });
+
+      if (decision.action === "error") {
+        setParseError(
+          scanErrorFromAi(decision.kind, {
+            failedFiles: decision.failedFiles || failedFiles,
+            warning: "ai_scan_failed",
+            showPasteInput: true,
+          })
+        );
+        setRetryFiles(files);
+        setStep("landing");
+        return;
+      }
+
+      const result = decision.report;
+      const engine = decision.engine;
+      const scanFailedFiles = decision.failedFiles?.length
+        ? decision.failedFiles
+        : failedFiles;
+
+      if (result.analyzedTransactions > 0) {
+        setTxCount(result.analyzedTransactions);
+      } else if (identified > 0) {
+        setTxCount(identified);
       }
 
       setBaseReport(result);
@@ -482,6 +524,12 @@ export default function HomePage() {
 
       setFailedScanFiles(scanFailedFiles);
       storeScanSession(files, result, spending, scanFailedFiles, engine);
+
+      track(POSTHOG_EVENTS.ANALYSIS_COMPLETED, {
+        locale,
+        subscription_count: result.subscriptions.length,
+        method: engine,
+      });
 
       const clear = result.subscriptions.filter((s) => s.confidence === "confirmed");
       const unsure = result.subscriptions.filter((s) => s.confidence === "suspicious");
@@ -509,6 +557,7 @@ export default function HomePage() {
         failedFiles: [],
         warnings: ["unexpected_error"],
       });
+      track(POSTHOG_EVENTS.ANALYSIS_FAILED, { locale, reason: "unexpected_error" });
       setStep("landing");
     }
   }
@@ -516,8 +565,28 @@ export default function HomePage() {
   async function handlePaymentSuccess(receiptId: string) {
     setShowPaywall(false);
 
+    if (!isUsableReceiptId(receiptId)) {
+      track(POSTHOG_EVENTS.PURCHASE_FAIL, { locale, receipt_id: String(receiptId || ""), reason: "missing_receipt" });
+      setStep("results");
+      setParseError({
+        type: "file_error",
+        message: "Payment completed without a receipt",
+        messageAr: "الدفع تم بدون رقم إيصال",
+        details: "Contact support below. Do not pay again.",
+        detailsAr: "تواصل معنا تحت. لا تدفع مرة ثانية.",
+        suggestions: [],
+        suggestionsAr: [],
+        showBankSelector: false,
+        showPasteInput: false,
+        failedFiles: [],
+        warnings: ["payment_verify_failed"],
+      });
+      return;
+    }
+
     const valid = await verifyPaymentReceipt(receiptId);
     if (!valid) {
+      track(POSTHOG_EVENTS.PURCHASE_FAIL, { locale, receipt_id: receiptId, reason: "verify_failed" });
       setStep("results");
       setParseError({
         type: "file_error",
@@ -537,13 +606,20 @@ export default function HomePage() {
 
     setParseError(null);
     savePaymentReceipt(receiptId);
-    setIsUnlocked(true);
-    setReportTier("full");
+    track(POSTHOG_EVENTS.PURCHASE_SUCCESS, { locale, receipt_id: receiptId });
+    track(POSTHOG_EVENTS.PAYMENT_COMPLETED, { locale, unlocked: true });
 
-    // Free scan was local — pay = unblur + Claude upgrade
-    if (isClaudeScan()) {
+    const plan = decidePayUnlock({
+      engine: getScanEngine(),
+      hasPendingFiles: getPendingScanFiles().length > 0,
+    });
+
+    if (plan.action === "unblur_existing") {
       const full = getTeaserReport() || baseReport || report;
       if (full) {
+        markReportUnlocked();
+        setIsUnlocked(true);
+        setReportTier("full");
         setReport(full);
         saveReportData(full, spendingData);
       }
@@ -552,29 +628,39 @@ export default function HomePage() {
       return;
     }
 
-    // Rare fallback if session lost Claude flag
+    if (plan.action === "missing_files") {
+      setParseError(
+        scanErrorFromAi("missing_files", {
+          warning: "ai_unlock_missing_files",
+          showPasteInput: false,
+        })
+      );
+      setStep("results");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+
     setAnalyzeStatus(ar ? "فحص عميق يبدأ الآن..." : "Deep scan starting...");
     setStep("analyzing");
     setAiProgress(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
 
     const files = getPendingScanFiles();
-    if (files.length === 0) {
-      setStep("results");
-      return;
-    }
-
     try {
       const aiResult = await analyzeStatementsWithAI(files);
       setAiProgress(null);
+      const decision = decidePayAiResult(aiResult, getTeaserReport());
 
-      if (aiResult.success) {
-        const aiReport = aiResult.report;
+      if (decision.action === "use_ai") {
+        const aiReport = decision.report;
         const clear = aiReport.subscriptions.filter((s) => s.confidence === "confirmed");
         const unsure = aiReport.subscriptions.filter((s) => s.confidence === "suspicious");
         setBaseReport(aiReport);
-        setSpendingData(null);
-        storeScanSession(files, aiReport, null, [], "claude");
+        storeScanSession(files, aiReport, spendingData, decision.failedFiles || [], "claude");
+        markReportUnlocked();
+        setIsUnlocked(true);
+        setReportTier("full");
+        saveReportData(aiReport, spendingData);
 
         if (unsure.length > 0) {
           setClearCount(clear.length);
@@ -583,21 +669,27 @@ export default function HomePage() {
           setStep("confirm");
         } else {
           setReport(aiReport);
-          saveReportData(aiReport, null);
           setStep("results");
         }
         window.scrollTo({ top: 0, behavior: "smooth" });
         return;
       }
 
-      console.warn("[unlock] AI failed, showing local full report:", aiResult.error);
-      const teaser = getTeaserReport();
-      const spending = getTeaserSpending();
-      if (teaser) setReport(teaser);
-      if (spending) setSpendingData(spending);
-      if (teaser) saveReportData(teaser, spending);
+      console.warn("[unlock] AI failed, not unblurring local teaser:", decision.error);
+      setParseError(
+        scanErrorFromAi(decision.kind, {
+          warning: "ai_unlock_failed",
+          showPasteInput: false,
+        })
+      );
     } catch (err) {
       console.error("[unlock] AI error:", err);
+      setParseError(
+        scanErrorFromAi("generic", {
+          warning: "ai_unlock_failed",
+          showPasteInput: false,
+        })
+      );
     }
 
     setStep("results");
@@ -637,6 +729,8 @@ export default function HomePage() {
     setClearCount(0);
     setReportTier("teaser");
     setIsUnlocked(false);
+    setReviewMarks({});
+    setAnalyzingPdf(false);
     clearScanSession();
     clearPaymentState();
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -653,7 +747,7 @@ export default function HomePage() {
       <Header
         locale={locale}
         onLocaleChange={setLocale}
-        onLogoClick={() => { setStep("landing"); setReport(null); scrollToTop(); }}
+        onLogoClick={() => { setStep("landing"); setReport(null); setReviewMarks({}); scrollToTop(); }}
       />
 
       <AddToHomeScreen locale={locale} />
@@ -661,6 +755,16 @@ export default function HomePage() {
       {showPaywall && (
         <PaywallModal
           locale={locale}
+          hiddenCount={
+            report && !isUnlocked && reportTier !== "full"
+              ? Math.max(0, report.subscriptions.length - 3)
+              : 0
+          }
+          hiddenYearlySar={
+            report && !isUnlocked && reportTier !== "full"
+              ? report.subscriptions.slice(3).reduce((sum, sub) => sum + sub.monthlySar * 12, 0)
+              : 0
+          }
           onClose={() => setShowPaywall(false)}
           onPaymentSuccess={handlePaymentSuccess}
         />
@@ -695,7 +799,7 @@ export default function HomePage() {
                 </p>
                 <div className="inline-flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-full px-4 py-2 text-xs text-slate-500">
                   <Lock size={12} strokeWidth={1.5} />
-                  {ar ? "ملفاتك ما تنحفظ" : "Your files are never stored."}
+                  {ar ? PRIVACY_ONE_LINER.ar : PRIVACY_ONE_LINER.en}
                 </div>
               </div>
             </div>
@@ -703,7 +807,7 @@ export default function HomePage() {
         )}
       </AnimatePresence>
 
-      {/* ── ANALYZING (JFC: only the seconds counter, centered) ── */}
+      {/* ── ANALYZING (seconds + live progress copy) ── */}
       <AnimatePresence>
         {step === "analyzing" && (
           <motion.div
@@ -718,8 +822,31 @@ export default function HomePage() {
                 style={{ border: "2px dashed #00A65166" }}
               >
                 <p className="text-sm font-medium text-slate-600 mb-8 max-w-xs">
-                  {analyzeStatus ||
-                    (ar ? "فحص عميق يبدأ الآن..." : "Deep scan starting...")}
+                  {elapsedSec < 8
+                    ? analyzeStatus || (ar ? "فحص عميق يبدأ الآن..." : "Deep scan starting...")
+                    : elapsedSec < 20
+                      ? analyzingPdf
+                        ? ar
+                          ? "نستخرج النص من ملف PDF..."
+                          : "Extracting text from your PDF..."
+                        : ar
+                          ? "نقرأ كل العمليات في كشفك..."
+                          : "Reading every transaction on your statement..."
+                      : elapsedSec < 40
+                        ? analyzingPdf
+                          ? ar
+                            ? "نرسل الكشف للذكاء الاصطناعي..."
+                            : "Sending the statement to AI..."
+                          : ar
+                            ? "نطابق التجار والمبالغ المتكررة..."
+                            : "Matching merchants and recurring amounts..."
+                        : analyzingPdf
+                          ? ar
+                            ? "كشوفات PDF تاخذ حوالي دقيقة. ابقَ في الصفحة."
+                            : "PDF scans can take about a minute. Stay on this page."
+                          : ar
+                            ? "لسه شغالين. الكشوفات الكبيرة تاخذ حوالي دقيقة."
+                            : "Still working. Large statements can take about a minute."}
                 </p>
                 <p className="text-6xl sm:text-7xl font-extrabold tracking-tight text-[#00A651] tabular-nums ltr-always leading-none mb-8">
                   {elapsedSec}s
@@ -739,6 +866,9 @@ export default function HomePage() {
         <ConfirmUnsure
           locale={locale}
           clearCount={clearCount}
+          clearNames={(baseReport || report)?.subscriptions
+            .filter((s) => s.confidence === "confirmed")
+            .map((s) => s.name) || []}
           unsure={unsureSubs}
           onComplete={(kept) => {
             const template = baseReport || report;
@@ -783,17 +913,39 @@ export default function HomePage() {
         const subs = report.subscriptions;
         const FREE_VISIBLE = 3;
         const showFull = isUnlocked || reportTier === "full";
-        const visible = showFull ? subs : subs.slice(0, FREE_VISIBLE);
+        const active = subs.filter((s) => reviewMarks[s.id] !== "dismiss");
+        const dismissedCount = subs.length - active.length;
+        const activeYearly = active.reduce((sum, sub) => sum + sub.monthlySar * 12, 0);
+        const visible = (showFull ? subs : subs.slice(0, FREE_VISIBLE)).filter(
+          (s) => reviewMarks[s.id] !== "dismiss"
+        );
         const hidden = showFull ? [] : subs.slice(FREE_VISIBLE);
         const hiddenYearlySar = hidden.reduce((sum, sub) => sum + sub.monthlySar * 12, 0);
         const needsPaywall = !showFull && hidden.length > 0;
+        const spanDays = statementSpanDays(report.dateRange.from, report.dateRange.to);
+        const shortWindow = spanDays != null && spanDays < 300;
+        const coveredFrom = formatCoverageDate(report.dateRange.from);
+        const coveredTo = formatCoverageDate(report.dateRange.to);
+        const hasWindow = Boolean(report.dateRange.from && report.dateRange.to);
 
-        const cancelLabel = (
-          <>
-            {ar ? "الغي" : "Cancel"}{" "}
-            <span aria-hidden>{ar ? "←" : "→"}</span>
-          </>
-        );
+        function markReview(id: string, mark: "keep" | "dismiss") {
+          setReviewMarks((prev) => {
+            const next = { ...prev };
+            if (mark === "keep" && prev[id] === "keep") delete next[id];
+            else next[id] = mark;
+            return next;
+          });
+        }
+
+        function restoreDismissed() {
+          setReviewMarks((prev) => {
+            const next = { ...prev };
+            for (const id of Object.keys(next)) {
+              if (next[id] === "dismiss") delete next[id];
+            }
+            return next;
+          });
+        }
 
         function SubRow({
           sub,
@@ -805,41 +957,80 @@ export default function HomePage() {
           locked?: boolean;
         }) {
           const info = getCancelInfo(sub.name);
-          const yearlySar = sub.monthlySar * 12;
+          const cancelUrl = info?.cancelUrl?.trim() || "";
+          const yearlyLabel = formatNativeYearly(
+            sub.yearlyEquivalent,
+            sub.currency,
+            ar
+          );
+          const essential = reviewMarks[sub.id] === "keep";
 
           return (
-            <div
-              className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto_4.5rem] items-center gap-x-3 px-4 sm:px-5 py-[15px] border-b border-slate-100 last:border-b-0"
-            >
-              <Ltr className="text-[13px] text-slate-400 tabular-nums">{index}.</Ltr>
-              {locked ? (
-                <span
-                  className="block h-[15px] w-[72%] max-w-[11rem] rounded-[4px] bg-slate-300/90 select-none"
-                  aria-label={ar ? "مخفي" : "Hidden"}
-                />
-              ) : (
-                <span className="font-semibold text-[15px] text-slate-900 truncate" dir="auto">
-                  {sub.name}
-                </span>
-              )}
-              <Ltr className="font-semibold text-[15px] text-slate-900 tabular-nums whitespace-nowrap">
-                {formatHeadlineYearly(yearlySar, ar)}
-              </Ltr>
-              {locked ? (
-                <Lock size={15} strokeWidth={1.75} className="text-slate-300 justify-self-end" />
-              ) : info?.cancelUrl ? (
-                <a
-                  href={info.cancelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[#00A651] font-semibold text-sm no-underline hover:underline whitespace-nowrap justify-self-end"
-                >
-                  {cancelLabel}
-                </a>
-              ) : (
-                <span className="text-[#00A651] font-semibold text-sm whitespace-nowrap justify-self-end">
-                  {cancelLabel}
-                </span>
+            <div className="border-b border-slate-100 last:border-b-0">
+              <div className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto_minmax(4.5rem,auto)] items-center gap-x-3 px-4 sm:px-5 pt-[15px] pb-2">
+                <Ltr className="text-[13px] text-slate-400 tabular-nums">{index}.</Ltr>
+                {locked ? (
+                  <span
+                    className="block h-[15px] w-[72%] max-w-[11rem] rounded-[4px] bg-slate-300/90 select-none"
+                    aria-label={ar ? "مخفي" : "Hidden"}
+                  />
+                ) : (
+                  <span className="min-w-0 flex items-center gap-2">
+                    <span className="font-semibold text-[15px] text-slate-900 truncate" dir="auto">
+                      {sub.name}
+                    </span>
+                    {essential && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 flex-shrink-0">
+                        {ar ? "أساسي" : "Essential"}
+                      </span>
+                    )}
+                  </span>
+                )}
+                <Ltr className="font-semibold text-[15px] text-slate-900 tabular-nums whitespace-nowrap">
+                  {yearlyLabel}
+                </Ltr>
+                {locked ? (
+                  <Lock size={15} strokeWidth={1.75} className="text-slate-300 justify-self-end" />
+                ) : cancelUrl ? (
+                  <a
+                    href={cancelUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#00A651] font-semibold text-sm no-underline hover:underline whitespace-nowrap justify-self-end"
+                  >
+                    {ar ? "الغي" : "Cancel"}{" "}
+                    <span aria-hidden>{ar ? "←" : "→"}</span>
+                  </a>
+                ) : (
+                  <span
+                    className="text-slate-400 font-medium text-[11px] sm:text-xs whitespace-nowrap justify-self-end text-end leading-tight"
+                    title={ar ? "ما عندنا رابط إلغاء لهذي الخدمة" : "No cancel link for this service"}
+                  >
+                    {ar ? "ما فيه رابط" : "No cancel link"}
+                  </span>
+                )}
+              </div>
+              {!locked && (
+                <div className="flex flex-wrap gap-2 px-4 sm:px-5 pb-3 ps-12">
+                  <button
+                    type="button"
+                    onClick={() => markReview(sub.id, "keep")}
+                    className={`text-xs font-bold px-3 py-1.5 rounded-full border ${
+                      essential
+                        ? "bg-emerald-500 text-white border-emerald-500"
+                        : "bg-white text-slate-500 border-slate-200"
+                    }`}
+                  >
+                    {ar ? "أساسي" : "Essential"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => markReview(sub.id, "dismiss")}
+                    className="text-xs font-bold px-3 py-1.5 rounded-full border bg-white text-slate-500 border-slate-200"
+                  >
+                    {ar ? "مو اشتراك" : "Not a subscription"}
+                  </button>
+                </div>
               )}
             </div>
           );
@@ -848,7 +1039,7 @@ export default function HomePage() {
         return (
           <div className="min-h-screen bg-white pt-24 pb-20 px-6">
             <div className="max-w-[560px] mx-auto">
-              {parseError?.warnings.includes("payment_verify_failed") && (
+              {parseError && (
                 <div className="mb-8 rounded-xl border border-red-100 bg-red-50 p-4 text-center">
                   <p className="font-bold text-red-700 mb-1">
                     {ar ? parseError.messageAr : parseError.message}
@@ -856,6 +1047,18 @@ export default function HomePage() {
                   <p className="text-sm text-red-600 mb-3">
                     {ar ? parseError.detailsAr : parseError.details}
                   </p>
+                  {parseError.warnings.includes("ai_unlock_failed") && getPaymentReceipt() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const receipt = getPaymentReceipt();
+                        if (receipt) handlePaymentSuccess(receipt);
+                      }}
+                      className="btn-primary mb-3 text-sm"
+                    >
+                      {ar ? "إعادة فحص الذكاء الاصطناعي" : "Retry AI scan"}
+                    </button>
+                  )}
                   <SupportContact locale={locale} variant="muted" />
                 </div>
               )}
@@ -866,21 +1069,51 @@ export default function HomePage() {
                 transition={{ duration: 0.35 }}
               >
                 <h1 className="text-[2rem] sm:text-[2.75rem] font-extrabold tracking-tight text-slate-900 leading-[1.15] mb-1.5">
-                  {subs.length === 0 ? (
-                    ar ? "ما لقينا اشتراكات واضحة" : "No clear subscriptions found"
+                  {active.length === 0 ? (
+                    ar ? "ما لقينا دفعات للمراجعة" : "No charges left to review"
                   ) : ar ? (
-                    <>تصرف <Ltr>{formatHeadlineYearly(report.totalYearly, true)}</Ltr></>
+                    <>تصرف <Ltr>{formatHeadlineYearly(activeYearly, true)}</Ltr></>
                   ) : (
-                    <>You&apos;re spending <Ltr>{formatHeadlineYearly(report.totalYearly, false)}</Ltr></>
+                    <>You&apos;re spending <Ltr>{formatHeadlineYearly(activeYearly, false)}</Ltr></>
                   )}
                 </h1>
-                {subs.length > 0 && (
+                {active.length > 0 && (
                   <p className="text-[15px] text-slate-500 mb-0">
-                    {ar
-                      ? `عبر ${subscriptionCountLabel(subs.length, true)}`
-                      : `across ${subscriptionCountLabel(subs.length, false)}`}
+                    {ar ? (
+                      <>
+                        <Ltr>{formatInt(active.length)}</Ltr> دفعات متكررة للمراجعة. الإيجار والأساسيات ممكن تكون هنا.
+                      </>
+                    ) : (
+                      <>
+                        <Ltr>{formatInt(active.length)}</Ltr> recurring charges to review. Rent and essentials can show up here.
+                      </>
+                    )}
                   </p>
                 )}
+                <p className="text-[13px] text-slate-500 mt-3 leading-relaxed">
+                  {hasWindow ? (
+                    ar ? (
+                      <>
+                        التغطية من <Ltr>{coveredFrom}</Ltr> إلى <Ltr>{coveredTo}</Ltr>. التجديد السنوي أو الربع سنوي يبان فقط إذا وقع داخل هالنافذة.
+                        {shortWindow ? (
+                          <>
+                            {" "}
+                            هالنافذة أقصر من <Ltr>12</Ltr> شهر.
+                          </>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        Covered <Ltr>{coveredFrom}</Ltr> to <Ltr>{coveredTo}</Ltr>. A yearly or quarterly renewal shows up only if it landed in this window.
+                        {shortWindow ? " This window is shorter than 12 months." : ""}
+                      </>
+                    )
+                  ) : ar ? (
+                    "الفحص يغطي العمليات اللي داخل الملفات فقط. التجديد السنوي أو الربع سنوي ما يبان إلا إذا وقع في هالنافذة."
+                  ) : (
+                    "This scan only covers charges inside the files you uploaded. A yearly or quarterly renewal shows up only if it landed in that window."
+                  )}
+                </p>
                 <div className="mt-5 border-t border-dashed border-[#00A651]/55" />
 
                 {failedScanFiles.length > 0 && (
@@ -932,15 +1165,15 @@ export default function HomePage() {
                 </div>
               )}
 
-              {subs.length > 0 && (
+              {(visible.length > 0 || hidden.length > 0) && (
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.35, delay: 0.05 }}
                   className="mt-6 border border-slate-200 rounded-xl overflow-hidden bg-white"
                 >
-                  {visible.map((sub, i) => (
-                    <SubRow key={sub.id} sub={sub} index={i + 1} />
+                  {visible.map((sub) => (
+                    <SubRow key={sub.id} sub={sub} index={subs.findIndex((s) => s.id === sub.id) + 1} />
                   ))}
                   {hidden.map((sub, i) => (
                     <SubRow key={sub.id} sub={sub} index={FREE_VISIBLE + i + 1} locked />
@@ -956,6 +1189,30 @@ export default function HomePage() {
                 </motion.div>
               )}
 
+              {dismissedCount > 0 && (
+                <p className="text-center mt-4">
+                  <button type="button" onClick={restoreDismissed} className="text-sm font-bold text-[#00A651]">
+                    {ar ? (
+                      <>
+                        رجّع <Ltr>{formatInt(dismissedCount)}</Ltr> مو اشتراك
+                      </>
+                    ) : (
+                      <>
+                        Restore <Ltr>{formatInt(dismissedCount)}</Ltr> removed
+                      </>
+                    )}
+                  </button>
+                </p>
+              )}
+
+              {visible.some((sub) => getCancelInfo(sub.name)?.cancelUrl) && (
+                <p className="text-[13px] text-slate-500 text-center mt-4 leading-relaxed">
+                  {ar
+                    ? "روابط الإلغاء تتغير. إذا الرابط ميت، ابحث عن اسم الخدمة."
+                    : "Cancel links change. If a link is dead, search the service name."}
+                </p>
+              )}
+
               {needsPaywall && (
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
@@ -965,18 +1222,32 @@ export default function HomePage() {
                 >
                   <p className="text-[15px] text-slate-900 mb-5">
                     {ar
-                      ? `روابط إلغاء مباشرة لجميع الـ ${subs.length} اشتراكات.`
-                      : `Direct cancel links for all ${subs.length} subscriptions.`}
+                      ? `القائمة كاملة وروابط الإلغاء للخدمات المعروفة (${subscriptionCountLabel(active.length, true)}).`
+                      : `Full list plus cancel links for services we recognize (${subscriptionCountLabel(active.length, false)}).`}
                   </p>
                   <button
                     type="button"
-                    onClick={() => setShowPaywall(true)}
+                    onClick={() => {
+                      const receipt = getPaymentReceipt();
+                      if (receipt) {
+                        handlePaymentSuccess(receipt);
+                        return;
+                      }
+                      if (report) saveReportData(report, spendingData);
+                      setShowPaywall(true);
+                    }}
                     className="btn-primary w-full max-w-none rounded-xl py-4 text-base tracking-tight"
                   >
-                    {ar ? `افتح — ${formatPriceOnce(true)}` : `Unlock — ${formatPriceOnce(false)}`}
+                    {getPaymentReceipt()
+                      ? ar
+                        ? "أكمل فحص الذكاء الاصطناعي"
+                        : "Finish AI scan"
+                      : ar
+                        ? `افتح · ${formatPriceOnce(true)}`
+                        : `Unlock · ${formatPriceOnce(false)}`}
                   </button>
                   <p className="text-[12px] text-slate-400 mt-3">
-                    {ar ? "دفعة واحدة. بدون حساب." : "One-time. No account needed."}
+                    {ar ? "دفعة واحدة. بدون حساب." : "One time. No account needed."}
                   </p>
                 </motion.div>
               )}
@@ -1001,8 +1272,9 @@ export default function HomePage() {
       {/* ── LANDING PAGE ── */}
       {step === "landing" && (
         <>
+          <HomeJsonLd />
           {/* Hero — compact first viewport (JFC-style: headline + box + files without scroll) */}
-          <section ref={heroRef} className="hero-gradient relative overflow-hidden pt-20 pb-8 px-6 lg:pt-16 lg:pb-6">
+          <section id="upload" ref={heroRef} className="hero-gradient relative overflow-hidden pt-20 pb-8 px-6 lg:pt-16 lg:pb-6">
             <HeroScatteredLogos />
             <div className="max-w-[900px] mx-auto text-center relative z-10">
               <motion.div
@@ -1018,10 +1290,13 @@ export default function HomePage() {
                     ? "اعرف وين تروح فلوسك كل شهر"
                     : "See exactly where your money goes each month"}
                 </h1>
-                <p className="text-sm sm:text-[15px] max-w-[520px] mx-auto mb-5 leading-relaxed" style={{ color: "#4A6862" }}>
+                <p className="text-sm sm:text-[15px] max-w-[520px] mx-auto mb-3 leading-relaxed" style={{ color: "#4A6862" }}>
                   {ar
-                    ? "ارفع كشف حسابك البنكي وفي ثواني نجيب لك كل اشتراكاتك الشهرية مع رابط الغاء مباشر لكل خدمة."
-                    : "Upload your bank statement and in seconds we'll list every subscription you're paying for with a direct cancel link for each one."}
+                    ? "ارفع كشف حسابك. نطلع الدفعات المتكررة داخله، تكلفة كل وحدة بالسنة، ورابط إلغاء إذا عندنا."
+                    : "Upload your bank statement. We list the recurring charges in it, what each costs per year, and a cancel link when we have one."}
+                </p>
+                <p className="text-xs sm:text-[13px] max-w-[520px] mx-auto mb-5 leading-relaxed" style={{ color: "#8AADA8" }}>
+                  {ar ? PRIVACY_ONE_LINER.ar : PRIVACY_ONE_LINER.en}
                 </p>
               </motion.div>
 
@@ -1115,8 +1390,8 @@ export default function HomePage() {
                   transition={{ duration: 0.5, delay: i * 0.1 }}
                   className="bg-white border border-[#E5EFED] rounded-[24px] shadow-sm text-center py-8 px-4"
                 >
-                  <div className={`text-2xl sm:text-3xl font-extrabold tracking-tight text-[#00A651] mb-3 ${ar ? "" : "ltr-always"}`}>
-                    {ar ? stat.headlineAr : stat.headlineEn}
+                  <div className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#00A651] mb-3">
+                    <Ltr>{ar ? stat.headlineAr : stat.headlineEn}</Ltr>
                   </div>
                   <p className="text-[15px] text-slate-600 leading-relaxed max-w-[220px] mx-auto">
                     {ar ? stat.bodyAr : stat.bodyEn}
@@ -1299,10 +1574,10 @@ export default function HomePage() {
                       {
                         labelAr: "وقت البحث",
                         labelEn: "Time to find",
-                        ycAr: "✅ 90 ثانية",
-                        ycEn: "✅ 90 seconds",
-                        manAr: "❌ 3-4 ساعات",
-                        manEn: "❌ 3-4 hours",
+                        ycAr: <>✅ <Ltr>90</Ltr> ثانية</>,
+                        ycEn: <>✅ <Ltr>90 seconds</Ltr></>,
+                        manAr: <>❌ <Ltr>3</Ltr> إلى <Ltr>4</Ltr> ساعات</>,
+                        manEn: <>❌ <Ltr>3 to 4 hours</Ltr></>,
                       },
                       {
                         labelAr: "الاشتراكات المكتشفة",
@@ -1331,16 +1606,16 @@ export default function HomePage() {
                       {
                         labelAr: "خصوصية",
                         labelEn: "Privacy",
-                        ycAr: "✅ على جهازك",
-                        ycEn: "✅ On your device",
-                        manAr: "❌ مجهود يدوي طويل",
-                        manEn: "❌ Hours of manual work",
+                        ycAr: `✅ ${PRIVACY_ONE_LINER.ar}`,
+                        ycEn: `✅ ${PRIVACY_ONE_LINER.en}`,
+                        manAr: "❌ كشفك عندك أنت",
+                        manEn: "❌ You keep the file yourself",
                       },
                       {
                         labelAr: "السعر",
                         labelEn: "Price",
-                        ycAr: "✅ 49 Riyal مرة واحدة",
-                        ycEn: "✅ 49 Riyal once",
+                        ycAr: <>✅ <Ltr>{PRICE_LABEL}</Ltr> مرة واحدة</>,
+                        ycEn: <>✅ <Ltr>{PRICE_LABEL}</Ltr> once</>,
                         manAr: "❌ وقتك + مجهودك",
                         manEn: "❌ Your time + effort",
                       },
@@ -1370,18 +1645,17 @@ export default function HomePage() {
                 <Zap size={12} strokeWidth={1.5} /> {ar ? "سعر واحد. بدون اشتراك." : "One price. No subscription."}
               </span>
               <h2 className="section-title mb-2">
-                {ar ? AR_PRICE : "49 SAR"}
+                <Ltr>{PRICE_LABEL}</Ltr>
               </h2>
               <p className="text-sm text-slate-400 mb-8">
                 {ar ? "دفعة واحدة · مو اشتراك شهري. وتقدر تسترجع فلوسك كاملة." : "One time payment · not a monthly subscription. Full money back guarantee."}
               </p>
               <div className="bento-card p-6 text-right mb-6">
                 {[
-                  { ar: "تحليل غير محدود · كل بنوكك وبطاقاتك", en: "Unlimited analysis · all your banks and cards" },
-                  { ar: "روابط إلغاء مباشرة لـ 50+ خدمة سعودية", en: "Direct cancel links for 50+ Saudi services" },
-                  { ar: "تقرير PDF بالعربي تحتفظ فيه", en: "Arabic PDF report you can keep" },
-                  { ar: "قوالب رسائل إلغاء جاهزة", en: "Ready-to-send cancellation message templates" },
-                  { ar: "تحديثات مدى الحياة", en: "Lifetime updates" },
+                  { ar: "معاينة مجانية تطلع أقوى الاشتراكات", en: "Free preview of your top subscriptions" },
+                  { ar: "تحليل لكل بنوكك وبطاقاتك في نفس الفحص", en: "Scan every bank and card in one go" },
+                  { ar: "روابط إلغاء مباشرة لأكثر من 50 خدمة", en: "Direct cancel links for 50+ services" },
+                  { ar: "دفعة واحدة. بدون حساب وبدون اشتراك", en: "One payment. No account. No subscription" },
                 ].map((item, i) => (
                   <div key={i} className="flex items-center gap-3 py-2">
                     <CheckCircle2 size={16} strokeWidth={1.5} className="text-[#00A651] flex-shrink-0" />
@@ -1390,10 +1664,13 @@ export default function HomePage() {
                 ))}
               </div>
               <button
-                onClick={() => setShowPaywall(true)}
+                onClick={() => {
+                  track(POSTHOG_EVENTS.PRICING_CTA_CLICKED, { locale });
+                  document.getElementById("upload")?.scrollIntoView({ behavior: "smooth" });
+                }}
                 className="btn-primary w-full text-base py-4 mb-3"
               >
-                {ar ? `حلل كشف حسابك، ${AR_PRICE}` : "Analyze your statement · 49 SAR"}
+                {ar ? "حلل كشف حسابك" : "Analyze your statement"}
               </button>
               <p className="text-xs text-slate-400">
                 {ar ? "يقبل مدى · فيزا · ماستركارد · ضمان استرداد كامل" : "Accepts mada · Visa · Mastercard · Full refund guarantee"}
@@ -1422,7 +1699,7 @@ export default function HomePage() {
                       onClick={() => setOpenFaq(openFaq === i ? null : i)}
                       className="w-full flex items-center justify-between py-1 text-right"
                     >
-                      <span className="font-bold text-sm text-slate-800">{faq.q}</span>
+                      <span className="font-bold text-sm text-slate-800">{ar ? faq.qAr : faq.qEn}</span>
                       {openFaq === i
                         ? <ChevronUp size={16} strokeWidth={1.5} className="text-slate-400 flex-shrink-0" />
                         : <ChevronDown size={16} strokeWidth={1.5} className="text-slate-400 flex-shrink-0" />}
@@ -1437,7 +1714,7 @@ export default function HomePage() {
                           className="overflow-hidden"
                         >
                           <p className="text-sm text-slate-500 leading-relaxed pt-3 border-t border-slate-100 mt-3">
-                            {faq.a}
+                            {ar ? faq.aAr : faq.aEn}
                           </p>
                         </motion.div>
                       )}
@@ -1491,10 +1768,19 @@ export default function HomePage() {
                 <a href="/guides" className="text-sm no-underline transition-colors" style={{ color: "#8AADA8" }}>
                   {ar ? "أدلة الإلغاء" : "Cancel Guides"}
                 </a>
+                <a href="/privacy.html" className="text-sm no-underline transition-colors" style={{ color: "#8AADA8" }}>
+                  {ar ? "الخصوصية" : "Privacy"}
+                </a>
                 <SupportContact locale={locale} variant="footer" />
               </div>
               <p className="text-xs mb-1" style={{ color: "#8AADA8" }}>
-                {ar ? `${AR_PRICE} مرة واحدة، بدون اشتراك، ضمان استرداد كامل` : "49 SAR one-time · No subscription · Full refund guarantee"}
+                {ar ? (
+                  <>
+                    <Ltr>{PRICE_LABEL}</Ltr> مرة واحدة، بدون اشتراك، ضمان استرداد كامل
+                  </>
+                ) : (
+                  "49 SAR one time · No subscription · Full refund guarantee"
+                )}
               </p>
               <p className="text-xs" style={{ color: "#4A6862" }}>
                 © {new Date().getFullYear()} YallaCancel · {ar ? "صُنع بحب في السعودية 🇸🇦" : "Made with love in Saudi Arabia 🇸🇦"}

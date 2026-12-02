@@ -48,9 +48,10 @@ Capabilities to eventually beat or match. Source: skill report screenshots, Jul 
 ## Later — Growth / ops
 
 - [ ] **Now:** 30-day sales mission. Plan: `docs/MARKETING-PLAN.md`. Linear: [YallaCancel sales](https://linear.app/abidal/project/yallacancel-sales-d0bb0a9d3397)
+- [ ] First sales daily loop: `docs/FOUNDER-MORNING-BRIEF.md` (GSC on .com, WhatsApp 10, 3 videos, Anthropic + PostHog secrets)
 - [ ] WhatsApp Google Maps outreach is **Pass the Product**, not YallaCancel. Do not mix into this mission.
 - [ ] Founder access code rotation / revoke when done testing
-- [ ] After 10 sales: Snapchat ads cap 1,000 SAR (see plan). Not before.  
+- [ ] After 10 sales: Snapchat ads cap 1,000 SAR (see plan). Not before.
 
 ---
 

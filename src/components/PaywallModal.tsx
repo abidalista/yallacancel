@@ -1,55 +1,99 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, FolderOpen, FileDown, Link2, BookOpen, Loader2, Mail, Zap } from "lucide-react";
-import { WhopCheckoutEmbed } from "@whop/checkout/react";
-import { PRICE_LABEL, normalizeAccessCode } from "@/lib/format";
+import { X, FolderOpen, FileDown, Link2, BookOpen, Zap } from "lucide-react";
+import { PRICE_LABEL, PRICE_SAR, PRICE_CURRENCY, normalizeAccessCode, formatHeadlineYearly, subscriptionCountLabel } from "@/lib/format";
+import { track as capturePostHog, POSTHOG_EVENTS } from "@/lib/analytics";
+import { track } from "@/lib/track";
+import { getWhopHostedCheckoutUrl, getWhopPlanId } from "@/lib/whop-checkout";
 import Ltr from "@/components/Ltr";
 
 interface PaywallModalProps {
   locale: "ar" | "en";
+  hiddenCount?: number;
+  hiddenYearlySar?: number;
   onClose: () => void;
   onPaymentSuccess: (receiptId: string) => void;
 }
 
 const FEATURES_AR = [
-  { icon: Link2, text: "روابط إلغاء مباشرة لكل اشتراك مخفي" },
+  { icon: Link2, text: "روابط إلغاء للخدمات المعروفة. إذا ما فيه رابط نكتب ذلك" },
   { icon: FolderOpen, text: "أسماء كل الاشتراكات بدون تمويه" },
   { icon: FileDown, text: "المبلغ السنوي الكامل واضح" },
-  { icon: BookOpen, text: "دليل خطوة بخطوة لإلغاء كل خدمة" },
+  { icon: BookOpen, text: "صفحة إلغاء مباشرة بدل البحث العشوائي" },
 ];
 
 const FEATURES_EN = [
-  { icon: Link2, text: "Direct cancel links for every hidden subscription" },
+  { icon: Link2, text: "Cancel links for services we recognize. No link? We say so" },
   { icon: FolderOpen, text: "Unblur every subscription name" },
   { icon: FileDown, text: "Full yearly spend, clearly listed" },
-  { icon: BookOpen, text: "Step-by-step cancel guide for each service" },
+  { icon: BookOpen, text: "A cancel page instead of hunting for it" },
 ];
 
 const DEV_UNLOCK = process.env.NEXT_PUBLIC_DEV_UNLOCK === "true";
 
 export default function PaywallModal({
   locale,
+  hiddenCount = 0,
+  hiddenYearlySar = 0,
   onClose,
   onPaymentSuccess,
 }: PaywallModalProps) {
   const ar = locale === "ar";
   const features = ar ? FEATURES_AR : FEATURES_EN;
-  const [showCheckout, setShowCheckout] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [accessCode, setAccessCode] = useState("");
   const [codeError, setCodeError] = useState(false);
-  const planId = process.env.NEXT_PUBLIC_WHOP_PLAN_ID || "plan_3E0V8cxU8VYXI";
+  const planId = getWhopPlanId();
+  const hostedCheckoutUrl = getWhopHostedCheckoutUrl(planId);
+  const hasHiddenValue = hiddenCount > 0 && hiddenYearlySar > 0;
+
+  useEffect(() => {
+    const props = {
+      locale,
+      plan_id: planId,
+      hidden_count: hiddenCount,
+      hidden_yearly_sar: Math.round(hiddenYearlySar),
+    };
+    capturePostHog(POSTHOG_EVENTS.PAYWALL_VIEWED, props);
+    capturePostHog(POSTHOG_EVENTS.PAYWALL_VIEW, props);
+  }, [locale, planId, hiddenCount, hiddenYearlySar]);
 
   function submitAccessCode() {
-    const code = normalizeAccessCode(accessCode);
+    const raw = accessCode.trim();
+    // Recovery: paste Whop receipt id (pay_…) from dashboard email / support
+    if (/^pay_[A-Za-z0-9]+$/.test(raw)) {
+      setCodeError(false);
+      capturePostHog(POSTHOG_EVENTS.CHECKOUT_STARTED, { locale, plan_id: planId, method: "pay_receipt" });
+      capturePostHog(POSTHOG_EVENTS.CHECKOUT_START, { locale, plan_id: planId, method: "pay_receipt" });
+      onPaymentSuccess(raw);
+      return;
+    }
+    const code = normalizeAccessCode(raw);
     if (!code) {
       setCodeError(true);
       return;
     }
     setCodeError(false);
+    capturePostHog(POSTHOG_EVENTS.CHECKOUT_STARTED, { locale, plan_id: planId, method: "access_code" });
+    capturePostHog(POSTHOG_EVENTS.CHECKOUT_START, { locale, plan_id: planId, method: "access_code" });
     onPaymentSuccess(`founder_${code}`);
+  }
+
+  function trackHostedCheckout() {
+    track("checkout_clicked", {
+      price: PRICE_SAR,
+      currency: PRICE_CURRENCY,
+      path: typeof window !== "undefined" ? window.location.pathname : "/",
+    });
+    capturePostHog(POSTHOG_EVENTS.CHECKOUT_STARTED, { locale, plan_id: planId, method: "whop_hosted" });
+    capturePostHog(POSTHOG_EVENTS.CHECKOUT_START, { locale, plan_id: planId, method: "whop_hosted" });
+  }
+
+  function handleClose() {
+    capturePostHog(POSTHOG_EVENTS.PAYWALL_DISMISSED, { locale, plan_id: planId, saw_checkout: false });
+    onClose();
   }
 
   return (
@@ -59,7 +103,7 @@ export default function PaywallModal({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
-        onClick={(e) => e.target === e.currentTarget && onClose()}
+        onClick={(e) => e.target === e.currentTarget && handleClose()}
       >
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -71,148 +115,130 @@ export default function PaywallModal({
         >
           <div className="bg-gradient-to-br from-[#1A3A35] to-[#0F2A26] px-6 py-6 text-white text-center relative">
             <button
-              onClick={onClose}
+              onClick={handleClose}
               className="absolute top-4 left-4 text-white/70 hover:text-white p-1 rounded-full transition-colors"
-              aria-label="Close"
+              aria-label={ar ? "إغلاق" : "Close"}
             >
               <X size={18} strokeWidth={1.5} />
             </button>
             <Zap size={28} strokeWidth={1.5} className="mx-auto mb-2" />
-            <h2 className="text-xl font-extrabold">YallaCancel Pro</h2>
+            <h2 className="text-xl font-extrabold">
+              {ar ? "افتح باقي الاشتراكات" : "Unlock the rest"}
+            </h2>
             <p className="text-white/70 text-sm mt-1">
-              {ar ? "افتح كل الاشتراكات وروابط الإلغاء" : "Unblur every sub + direct cancel links"}
+              {hasHiddenValue ? (
+                ar ? (
+                  <>
+                    باقي {subscriptionCountLabel(hiddenCount, true)} ·{" "}
+                    <Ltr className="text-white">{formatHeadlineYearly(hiddenYearlySar, true)}</Ltr>
+                  </>
+                ) : (
+                  <>
+                    {subscriptionCountLabel(hiddenCount, false)} still hidden ·{" "}
+                    <Ltr className="text-white">{formatHeadlineYearly(hiddenYearlySar, false)}</Ltr>
+                  </>
+                )
+              ) : ar ? (
+                "أسماء كاملة وروابط إلغاء مباشرة"
+              ) : (
+                "Unblur every sub + direct cancel links"
+              )}
             </p>
           </div>
 
-          {!showCheckout ? (
-            <>
-              <div className="px-6 py-5 space-y-3">
-                {features.map((f, i) => {
-                  const Icon = f.icon;
-                  return (
-                    <div key={i} className="flex items-start gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-[#E8F7EE] flex items-center justify-center flex-shrink-0">
-                        <Icon size={16} strokeWidth={1.5} className="text-[#00A651]" />
-                      </div>
-                      <span className="text-sm text-slate-700 leading-snug pt-1">
-                        {f.text}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="px-6 pb-6 space-y-3">
-                <div className="bg-[#E8F7EE] border border-[#E5EFED] rounded-2xl p-4 text-center">
-                  <div className="text-3xl font-extrabold text-[#00A651] tracking-tight">
-                    <Ltr>{ar ? PRICE_LABEL : "49 SAR"}</Ltr>
+          <div className="px-6 py-5 space-y-3">
+            {features.map((f, i) => {
+              const Icon = f.icon;
+              return (
+                <div key={i} className="flex items-start gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-[#E8F7EE] flex items-center justify-center flex-shrink-0">
+                    <Icon size={16} strokeWidth={1.5} className="text-[#00A651]" />
                   </div>
-                  <div className="text-sm text-slate-500">
-                    {ar ? "دفعة واحدة · بدون اشتراك شهري" : "One time payment · no monthly fee"}
-                  </div>
+                  <span className="text-sm text-slate-700 leading-snug pt-1">
+                    {f.text}
+                  </span>
                 </div>
+              );
+            })}
+          </div>
 
-                <button
-                  className="btn-primary w-full text-center"
-                  onClick={() => setShowCheckout(true)}
-                >
-                  {ar ? (
-                    <>افتح الكل · <Ltr>{PRICE_LABEL}</Ltr></>
-                  ) : (
-                    <>Unlock all · <Ltr>49 SAR</Ltr></>
-                  )}
-                </button>
-
-                {DEV_UNLOCK && (
-                  <button
-                    type="button"
-                    className="w-full text-center text-xs text-slate-400 py-2 hover:text-slate-600"
-                    onClick={() => onPaymentSuccess("dev_unlock")}
-                  >
-                    Dev unlock (no payment)
-                  </button>
-                )}
-
-                {!showCode ? (
-                  <button
-                    type="button"
-                    className="w-full text-center text-xs text-slate-400 py-1 hover:text-slate-600"
-                    onClick={() => setShowCode(true)}
-                  >
-                    {ar ? "لديك كود؟" : "Have an access code?"}
-                  </button>
-                ) : (
-                  <div className="space-y-2 pt-1">
-                    <input
-                      type="text"
-                      value={accessCode}
-                      onChange={(e) => {
-                        setAccessCode(e.target.value);
-                        setCodeError(false);
-                      }}
-                      onKeyDown={(e) => e.key === "Enter" && submitAccessCode()}
-                      placeholder={ar ? "اكتب الكود هنا" : "Enter access code"}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-[#00A651]"
-                      dir="ltr"
-                      autoComplete="off"
-                      autoCapitalize="off"
-                    />
-                    {codeError && (
-                      <p className="text-xs text-red-500 text-center">
-                        {ar ? "الكود غلط أو فاضي" : "Code is empty or invalid"}
-                      </p>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-ghost w-full text-sm"
-                      onClick={submitAccessCode}
-                    >
-                      {ar ? "فتح بالكود" : "Unlock with code"}
-                    </button>
-                  </div>
-                )}
-
-                <p className="text-xs text-center text-slate-400">
-                  {ar
-                    ? "دفع آمن · يقبل مدى وفيزا وماستر و Apple Pay"
-                    : "Secure payment · mada, Visa, Mastercard, Apple Pay"}
-                </p>
+          <div className="px-6 pb-6 space-y-3">
+            <div className="bg-[#E8F7EE] border border-[#E5EFED] rounded-2xl p-4 text-center">
+              <div className="text-3xl font-extrabold text-[#00A651] tracking-tight">
+                <Ltr>{PRICE_LABEL}</Ltr>
               </div>
-            </>
-          ) : (
-            <div className="px-4 py-5" dir="ltr">
-              <div
-                className="flex items-center gap-2 px-3 py-2.5 mb-3 rounded-xl text-xs bg-[#FFF7ED] text-[#92400E]"
-                dir={ar ? "rtl" : "ltr"}
-              >
-                <Mail size={14} strokeWidth={1.5} className="flex-shrink-0" />
-                <span>
-                  {ar
-                    ? "حط ايميلك الصحيح عشان يوصلك التقرير"
-                    : "Use your real email so we can send your report"}
-                </span>
+              <div className="text-sm text-slate-500">
+                {ar ? "دفعة واحدة · بدون اشتراك شهري" : "One time payment · no monthly fee"}
               </div>
-              <WhopCheckoutEmbed
-                planId={planId}
-                theme="light"
-                skipRedirect
-                onComplete={(_planId, receiptId) => {
-                  onPaymentSuccess(receiptId || "whop_paid");
-                }}
-                fallback={
-                  <div className="flex items-center justify-center py-16">
-                    <Loader2 size={24} className="animate-spin text-[#00A651]" />
-                  </div>
-                }
-              />
-              <button
-                onClick={() => setShowCheckout(false)}
-                className="w-full text-center text-sm mt-3 py-2 text-slate-400"
-              >
-                {ar ? "← رجوع" : "← Back"}
-              </button>
             </div>
-          )}
+
+            <a
+              href={hostedCheckoutUrl}
+              className="btn-primary w-full text-center"
+              onClick={trackHostedCheckout}
+            >
+              {ar ? (
+                <>ادفع · <Ltr>{PRICE_LABEL}</Ltr></>
+              ) : (
+                <>Pay · <Ltr>{PRICE_LABEL}</Ltr></>
+              )}
+            </a>
+
+            {DEV_UNLOCK && (
+              <button
+                type="button"
+                className="w-full text-center text-xs text-slate-400 py-2 hover:text-slate-600"
+                onClick={() => onPaymentSuccess("dev_unlock")}
+              >
+                Dev unlock (no payment)
+              </button>
+            )}
+
+            {!showCode ? (
+              <button
+                type="button"
+                className="w-full text-center text-xs text-slate-400 py-1 hover:text-slate-600"
+                onClick={() => setShowCode(true)}
+              >
+                {ar ? "دفعت وما انفتح؟ الصق رقم الإيصال" : "Paid but locked? Paste your receipt"}
+              </button>
+            ) : (
+              <div className="space-y-2 pt-1">
+                <input
+                  type="text"
+                  value={accessCode}
+                  onChange={(e) => {
+                    setAccessCode(e.target.value);
+                    setCodeError(false);
+                  }}
+                  onKeyDown={(e) => e.key === "Enter" && submitAccessCode()}
+                  placeholder={ar ? "كود أو pay_" : "Code or pay_ receipt"}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-[#00A651]"
+                  dir="ltr"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                />
+                {codeError && (
+                  <p className="text-xs text-red-500 text-center">
+                    {ar ? "الكود غلط أو فاضي" : "Code is empty or invalid"}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="btn-ghost w-full text-sm"
+                  onClick={submitAccessCode}
+                >
+                  {ar ? "فتح بالكود" : "Unlock with code"}
+                </button>
+              </div>
+            )}
+
+            <p className="text-xs text-center text-slate-400">
+              {ar
+                ? "دفع آمن على Whop · يقبل مدى وفيزا وماستر و Apple Pay و Google Pay"
+                : "Secure payment on Whop · mada, Visa, Mastercard, Apple Pay, Google Pay"}
+            </p>
+          </div>
         </motion.div>
       </motion.div>
     </AnimatePresence>
