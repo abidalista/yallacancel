@@ -149,13 +149,65 @@ describe("ABI-156 canonical host", () => {
     assert.ok(files.length > 10);
     for (const file of files) {
       const text = readFileSync(file, "utf8");
-      const name = basename(file);
+      const slug = basename(file).replace(/\.html$/, "");
       assert.match(
         text,
-        new RegExp(`rel="canonical" href="https://yallacancel\\.com/${name.replaceAll(".", "\\.")}"`),
+        new RegExp(`rel="canonical" href="https://yallacancel\\.com/${slug.replaceAll(".", "\\.")}"`),
         relative(ROOT, file),
       );
     }
+  });
+});
+
+describe("pretty production URLs", () => {
+  it("sitemap locs use the URLs Cloudflare serves", () => {
+    const sitemap = readFileSync(join(ROOT, "public/sitemap.xml"), "utf8");
+    const locs = [...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]);
+    assert.equal(locs.length, 215);
+    assert.ok(locs.includes("https://yallacancel.com/"));
+    assert.ok(locs.includes("https://yallacancel.com/guides"));
+    assert.ok(locs.includes("https://yallacancel.com/blog/"));
+    assert.ok(locs.includes("https://yallacancel.com/cancel-netflix"));
+    assert.ok(locs.includes("https://yallacancel.com/privacy"));
+    for (const loc of locs) {
+      assert.doesNotMatch(loc, /\.html(?:$|[?#])/);
+      assert.notEqual(loc, "https://yallacancel.com/guides/");
+    }
+  });
+
+  it("public HTML canonicals, og:url, and internal links skip .html", () => {
+    const files = walkFiles(join(ROOT, "public"), new Set([".html"]))
+      .filter((f) => !basename(f).startsWith("google"));
+    assert.ok(files.length > 10);
+    const htmlHref = /(?:href|content)="([^"]+)"/g;
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      for (const match of text.matchAll(htmlHref)) {
+        const value = match[1];
+        if (value.startsWith("mailto:") || (value.startsWith("http") && !value.includes("yallacancel.com"))) {
+          continue;
+        }
+        assert.doesNotMatch(value, /\.html(?:$|[?#])/, `${relative(ROOT, file)} -> ${value}`);
+      }
+      const canonical = text.match(/rel="canonical" href="([^"]+)"/);
+      if (canonical) {
+        assert.doesNotMatch(canonical[1], /\.html(?:$|[?#])/);
+      }
+    }
+  });
+
+  it("app links use pretty guide, privacy, and blog URLs", () => {
+    const guides = readFileSync(join(ROOT, "src/app/guides/page.tsx"), "utf8");
+    const card = readFileSync(join(ROOT, "src/components/SubscriptionCard.tsx"), "utf8");
+    const home = readFileSync(join(ROOT, "src/app/page.tsx"), "utf8");
+    const header = readFileSync(join(ROOT, "src/components/Header.tsx"), "utf8");
+    assert.match(guides, /href=\{`\/\$\{g\.slug\}`\}/);
+    assert.doesNotMatch(guides, /\.html/);
+    assert.match(card, /href=\{`\/\$\{cancelInfo!\.guideSlug\}`\}/);
+    assert.doesNotMatch(card, /guideSlug\}\.html/);
+    assert.match(home, /href="\/privacy"/);
+    assert.doesNotMatch(home, /privacy\.html/);
+    assert.match(header, /href="\/blog\/"/);
   });
 });
 

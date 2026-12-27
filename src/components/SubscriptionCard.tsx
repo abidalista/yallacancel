@@ -150,7 +150,7 @@ export default function SubscriptionCard({
 
         {hasGuide && (
           <a
-            href={`/${cancelInfo!.guideSlug}.html`}
+            href={`/${cancelInfo!.guideSlug}`}
             className="inline-flex items-center gap-1.5 bg-white border border-slate-200 hover:border-[#00A651] text-slate-500 hover:text-[#00A651] text-xs font-bold px-4 py-2 rounded-full transition-all no-underline"
           >
             <FileText size={12} strokeWidth={1.5} />

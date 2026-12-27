@@ -1768,7 +1768,7 @@ export default function HomePage() {
                 <a href="/guides" className="text-sm no-underline transition-colors" style={{ color: "#8AADA8" }}>
                   {ar ? "أدلة الإلغاء" : "Cancel Guides"}
                 </a>
-                <a href="/privacy.html" className="text-sm no-underline transition-colors" style={{ color: "#8AADA8" }}>
+                <a href="/privacy" className="text-sm no-underline transition-colors" style={{ color: "#8AADA8" }}>
                   {ar ? "الخصوصية" : "Privacy"}
                 </a>
                 <SupportContact locale={locale} variant="footer" />

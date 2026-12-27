@@ -363,7 +363,7 @@ export default function GuidesPage() {
             return (
               <a
                 key={g.slug}
-                href={`/${g.slug}.html`}
+                href={`/${g.slug}`}
                 className="flex items-center gap-3 bg-white border border-[var(--color-border)] rounded-2xl px-5 py-4 transition-all hover:border-[var(--color-primary)] hover:-translate-y-0.5 hover:shadow-md no-underline"
               >
                 <BrandLogo

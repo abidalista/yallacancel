@@ -59,5 +59,7 @@ yallacancel/
 |---|---|
 | `/` | `src/app/page.tsx` |
 | `/guides` | `src/app/guides/page.tsx` |
-| `/cancel-netflix.html` | `public/cancel-netflix.html` |
-| `/blog/...` | `public/blog/` |
+| `/cancel-netflix` | `public/cancel-netflix.html` (Cloudflare serves the pretty URL; `.html` 308s) |
+| `/privacy` | `public/privacy.html` |
+| `/blog/` | `public/blog/index.html` |
+| `/blog/...` | `public/blog/*.html` |

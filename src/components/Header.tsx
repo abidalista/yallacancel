@@ -45,7 +45,7 @@ export default function Header({ locale, onLocaleChange, onLogoClick }: HeaderPr
           <NavLink href="/guides">
             {ar ? "أدلة الإلغاء" : "Cancel Guides"}
           </NavLink>
-          <NavLink href="/blog">
+          <NavLink href="/blog/">
             {ar ? "المقالات" : "Articles"}
           </NavLink>
           <NavLink href={SUPPORT_MAILTO}>
