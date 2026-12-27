@@ -1,7 +1,7 @@
 User-agent: *
 Allow: /
-Allow: /guides/
+Allow: /guides
 Allow: /blog/
-Disallow: /preview-a.html
+Disallow: /preview-a
 
 Sitemap: https://yallacancel.com/sitemap.xml

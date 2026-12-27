@@ -84,7 +84,7 @@ Stable handles from this repo:
 | Paywall close | button `aria-label="إغلاق"` |
 | Start over | button `ابدأ من جديد` |
 | Guides search | `input[placeholder*="ابحث"]` |
-| Netflix guide | `/guides` card `href="/cancel-netflix.html"` |
+| Netflix guide | `/guides` card `href="/cancel-netflix"` |
 
 CSV-only scans with local hits skip the server (`src/app/page.tsx`: no `analyzeStatementsWithAI` call). Expect ~3s upload pacing plus ~2.5s analyze pacing, then either the confirm step or teaser results.
 
